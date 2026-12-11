@@ -151,9 +151,13 @@ def main():
     codes = sorted(flow["code"].unique())
     print(f"  수급 {len(flow):,}행 · 종목 {len(codes):,}개")
 
-    px = page_by_month("stock_daily", "code,dt,close,shares", lo, hi)
+    # 수급이 있는 종목만 서버에서 골라 받는다. stock_daily는 2024-12부터 ~1,700종목이라
+    # 통째로 받으면 ~97만 행을 날짜 순으로 훑게 되고(PK가 code,dt라 dt 범위는 인덱스를 못 탄다),
+    # Nano DB가 바쁜 날엔 57014 타임아웃으로 크론 전체가 멈췄다(2026-11-28~12-10).
+    px = page_by_month("stock_daily", "code,dt,close,shares", lo, hi,
+                       extra=lambda q: q.in_("code", codes))
     px["dt"] = pd.to_datetime(px["dt"])
-    px = px[px["code"].isin(set(codes))]      # 수급이 있는 종목만 — 나머지는 어차피 안 쓴다
+    px = px[px["code"].isin(set(codes))]      # 안전망 — 위 필터와 같은 조건
     for c in ("close", "shares"):
         px[c] = pd.to_numeric(px[c], errors="coerce")
     px = px[px["close"] > 0].sort_values(["code", "dt"])
