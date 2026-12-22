@@ -117,8 +117,13 @@ def metrics(g):
         "cash_conv": (ocf / net) if ocf is not None and net and net > 0 else None,
         "debt_ratio": (liab / eq * 100) if liab is not None and eq and eq > 0 else None,
         "int_cov": cover(op, intr),
+        "_net": net, "_eq": eq,
     }
     flags = []
+    # 작년 이익이 거의 0 이면 조금만 벌어도 수백 % 성장이 된다. 백분위라 점수가 폭발하진 않지만 성장 축이 만점
+    # 가까이 간다 — 실측(2026-12) 상위 180 의 11%가 5배 넘는 증가율이었다. 점수는 그대로 두고 표시한다.
+    if m["op_g"] is not None and m["op_g"] > 1 and rev_p and rev_p > 0 and op_p < rev_p * 0.02:
+        flags.append("기저효과")
     if eq is not None and eq <= 0:
         flags.append("자본잠식")
     if None not in (ocf, capex) and ocf - capex < 0:
@@ -166,6 +171,7 @@ def main():
 
     uni = {u["code"]: u for u in fin_hist.universe()}
     corp = {c["code"]: c for c in load("dart_corp", "code,fin_kind")}
+    owner = {c["code"]: c for c in load("dart_fin", "code,net_income_owner,equity_owner")}
     audit, evf = {}, {}
     since = (date.today() - timedelta(days=365)).isoformat()
     for e in load("dart_event", "code,kind,rcept_dt,report_nm,detail"):
@@ -209,6 +215,14 @@ def main():
         # 그만큼 흔하면 경고가 아니라 소음이다. 데이터(dart_event.detail)는 점검 카드용으로 남긴다.
         if op.get("going_concern"):
             m["flags"].append("계속기업")
+        # 밸류에이션 — 지배주주 몫(dart_fin, 시총 상위 500)이 있으면 그걸로, 없으면 연결 총계로
+        cap, ow = u.get("mktcap"), owner.get(code) or {}
+        ni = ow["net_income_owner"] if ow.get("net_income_owner") is not None else m.pop("_net", None)
+        eq = ow["equity_owner"] if ow.get("equity_owner") is not None else m.pop("_eq", None)
+        # 외국기업(코드 9…)은 재무가 위안·달러라 원화 시총과 나누면 엉뚱한 값이 된다(실측 오가닉티코스메틱 약 200배)
+        krw = not code.startswith("9")
+        m["per"] = cap / ni if krw and cap and ni and ni > 0 else None
+        m["pbr"] = cap / eq if krw and cap and eq and eq > 0 else None
         recs.append({"code": code, "name": u.get("name"), "market": u.get("market"),
                      "mktcap": u.get("mktcap"), "excluded": excl, **m})
     df = pd.DataFrame(recs)
@@ -251,12 +265,18 @@ def main():
         return
 
     cols = ["code", "name", "market", "fiscal_q", "mktcap", "rev_g", "op_g", "roic", "op_margin", "fcf_margin",
-            "cash_conv", "debt_ratio", "int_cov", "s_growth", "s_profit", "s_cash", "s_health", "score", "rank",
+            "per", "pbr", "cash_conv", "debt_ratio", "int_cov", "s_growth", "s_profit", "s_cash", "s_health", "score", "rank",
             "flags", "excluded"]
     out = df[cols].astype(object).where(df[cols].notna(), None).to_dict("records")
     for r in out:
         r["rank"] = int(r["rank"]) if r["rank"] is not None else None
         r["updated_at"] = run_at
+    try:
+        sb.table("fin_score").select("per,pbr").limit(1).execute()
+    except Exception:
+        print("⚠️ fin_score 에 per·pbr 칸이 없음 — sql/redesign_3screens.sql 실행 전까지 빼고 저장합니다")
+        for r in out:
+            del r["per"], r["pbr"]
     for i in range(0, len(out), 500):
         sb.table("fin_score").upsert(out[i:i + 500], on_conflict="code").execute()
     sb.table("fin_score").delete().lt("updated_at", run_at).execute()     # 유니버스에서 빠진 종목 정리

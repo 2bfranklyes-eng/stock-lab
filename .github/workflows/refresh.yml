@@ -23,36 +23,21 @@ jobs:
       ECOS_API_KEY: ${{ secrets.ECOS_API_KEY }}   # 한국 국내 금리(국고채·회사채) + 실탄(M2·수급) 수집용
       FRED_API_KEY: ${{ secrets.FRED_API_KEY }}   # 미국 실탄(Fed 순유동성) 수집용
       KRX_API_KEY: ${{ secrets.KRX_API_KEY }}     # KRX 실제 회전율(매물대 정밀화) — 없으면 프록시로 동작
-      KRX_ID: ${{ secrets.KRX_ID }}               # KRX 정보데이터시스템 로그인 — 주체별 실측(holders.py)용
-      KRX_PW: ${{ secrets.KRX_PW }}               # 시크릿 미설정이면 holders.py가 스스로 건너뜀
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
-      - run: python ingest.py       # 원천 지표 수집 (미국+한국: 심리·유동성 지표)
+      # 화면 셋(환경 · 종목 후보 · 내 종목)이 쓰는 것만 돌린다(2026-12-23). 심리·자산배분·AI 사이클·지수 매물대·
+      # 주체별 수급·밴드 통계는 화면에서 빠져 자동 실행도 뺐다. 스크립트와 DB 값은 그대로 있어 손으로 돌릴 수 있다.
+      - run: python ingest.py       # 원천 지표 수집 (금리·환율·원자재·지수·경기지수)
       # krx.py가 prices.py보다 먼저다 — KRX 지수 종가로 야후의 하루 지연을 덮어쓴 뒤라야
-      # price_daily(비교 탭)와 아래 지표들이 같은 최신일을 본다.
-      - run: python krx.py           # KRX 실제 회전율 + 지수 종가 보정 + 워치리스트 종목 일별시세
-      - run: python prices.py        # 대표 지수(us_index/kr_index) → 공개용 price_daily (비교 탭용)
-      - run: python profile.py --push    # 지수 매물대 → volume_profile (매물대 탭용)
-      - run: python profile.py --stocks  # 개별종목 매물대 → volume_profile
-      - run: python holders.py       # 주체별 실측 매물대 → holder_profile (시크릿 없으면 자동 스킵)
-        continue-on-error: true      # 정보데이터시스템 스크래핑 실패가 다른 갱신을 막지 않게
-      # holders.py가 채운 investor_flow를 되감아 '누가 얼마나 물렸나'의 시계열을 만든다.
-      # 매번 전 기간을 다시 계산해 upsert한다 — 결과가 2,500행대라 비용이 작고,
-      # 중간에 원자료가 보정되면 과거까지 알아서 따라 고쳐진다.
-      - run: python cgo.py           # 주체별 미실현손익(CGO) 시계열 → cgo_daily
-      - run: python sentiment.py     # S(t) 심리점수 계산 → sentiment_daily
-      - run: python liquidity.py     # L(t) 유동성 지수 계산 → liquidity_daily
-      - run: python inflation.py     # I(t) 물가 지수 계산 → inflation_daily
-      - run: python backtest.py      # 심리 밴드별 통계 → backtest_stats
-      - run: python liquidity_backtest.py  # 유동성 밴드별 통계 → liquidity_backtest_stats
-      - run: python inflation_backtest.py  # 물가 밴드별 통계 → inflation_backtest_stats
-      - run: python allocation.py    # 자산배분 국면 + 자산 위치 점수 → regime_daily·asset_daily (inflation 다음)
-      - run: python allocation_backtest.py  # 국면별 자산 통계 → asset_regime_stats
-      - run: python allocation_shock.py     # 충격완화 통계(급락월·위기 리플레이) → asset_shock_stats
-      - run: python fuel.py          # F(t) 실탄 지수 (미국 주간 FRED / 한국 월간 ECOS) → fuel_index
-      - run: python fuel_backtest.py  # 실탄 밴드별 통계 → fuel_backtest_stats
-      - run: python ai_cycle.py      # AI 사이클 계기판 (반도체 밸류체인 상대강도) → ai_daily
+      # price_daily와 아래 지표들이 같은 최신일을 본다.
+      - run: python krx.py           # KRX 지수 종가 보정 + 전 종목 일별시세
+      - run: python prices.py        # 대표 지수·동행지수 → 공개용 price_daily
+      - run: python profile.py --stocks  # 개별종목 매물대 → volume_profile (내 종목)
+      - run: python liquidity.py     # 돈의 값 L(t) → liquidity_daily
+      - run: python inflation.py     # 물가 I(t) → inflation_daily
+      - run: python fuel.py          # 들어오는 돈 F(t) → fuel_index
+      - run: python env.py           # 위 셋을 합친 환경 판정 + 쏠림 → price_daily (맨 마지막)

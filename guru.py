@@ -1,5 +1,6 @@
-# guru.py — 세계적 투자 구루 5인의 기준으로 미국·한국 종목을 걸러 guru_picks 에 적재
+# guru.py — 투자 구루 5인이 '책에 쓴 조건'을 단순화해 미국·한국 종목을 걸러 guru_picks 에 적재
 #
+# ⚠️ 구루가 실제로 산 종목이 아니다. 그래서 이름도 '버핏식 조건'처럼 부른다(2026-12-23 사용자와 정함).
 # 구루 5인은 "정량화가 가능하고 서로 겹치지 않는" 기준을 고른 것이다.
 #   가치(그레이엄) → 우량(버핏) → 성장 대비 가격(린치) → 계량 랭킹(그린블랫) → 모멘텀(오닐)
 # 같은 종목이 여러 구루에 동시에 뜨면 그건 우연이 아니라 기준이 겹친 지점이다.
@@ -61,10 +62,13 @@ def us_universe():
     return out
 
 
-def page(sb, table, cols="*"):
+def page(sb, table, cols="*", order=()):
     rows, frm = [], 0
     while True:
-        d = sb.table(table).select(cols).range(frm, frm + 999).execute().data
+        q = sb.table(table).select(cols)
+        for o in order:
+            q = q.order(o)
+        d = q.range(frm, frm + 999).execute().data
         rows += d
         if len(d) < 1000:
             break
@@ -311,11 +315,46 @@ def add_price_stats(rows):
     return rows
 
 
+def add_long_growth(sb, rows):
+    """한국 종목의 '여러 해 이익 증가율'(연평균) → _g_lt. 린치 조건이 쓴다.
+    린치의 PEG 는 장기 성장률 기준인데 전년 동기 대비 한 시점 값으로 재면, 한 해 반짝 오른 회사가
+    '성장에 비해 싸다'로 잡힌다. fin_q3m 이 2023년 1분기부터라 최대 11분기(약 3년) 전과 견준다.
+    8분기도 안 되면 비워 둔다 — 짧은 기간을 '장기'라 부르지 않게."""
+    q = pd.DataFrame(page(sb, "fin_q3m", "code,bsns_year,qn,net_income", ("code", "fiscal_q")))
+    q["qi"] = q["bsns_year"] * 4 + q["qn"]
+    out = {}
+    for code, g in q.dropna(subset=["net_income"]).groupby("code"):
+        s = g.set_index("qi")["net_income"].astype(float)
+
+        def ttm(last):
+            v = [s.get(i) for i in range(last - 3, last + 1)]
+            return None if any(x is None for x in v) else sum(v)
+
+        last = int(s.index.max())
+        now = ttm(last)
+        for back in (11, 10, 9, 8):
+            was = ttm(last - back)
+            if now is not None and was is not None:
+                if now > 0 and was > 0:
+                    out[code] = (now / was) ** (4 / back) - 1
+                break
+    for r in rows:
+        if r["market"] != "US":
+            r["_g_lt"] = out.get(r["code"])
+    print(f"장기 이익 증가율: 한국 {sum(1 for r in rows if r.get('_g_lt') is not None)}종목")
+    return rows
+
+
 # ─────────────────────────── 파생 지표 ───────────────────────────
+
+def growth_of(s):
+    """린치 조건에 쓰는 성장률. 한국 = 약 3년 연평균, 미국 = 전년 대비(여러 해 이력을 무료로 못 얻는다)."""
+    return s.get("earn_growth") if s["market"] == "US" else s.get("_g_lt")
+
 
 def peg_of(s):
     """PEG = PER ÷ 이익성장률(%). 린치의 핵심 잣대 — '성장률만큼의 PER 까지가 제값'."""
-    per, g = s.get("per"), s.get("earn_growth")
+    per, g = s.get("per"), growth_of(s)
     if not per or per <= 0 or g is None or g <= 0:
         return None
     return per / (g * 100)
@@ -323,7 +362,7 @@ def peg_of(s):
 
 def lynch_ratio(s):
     """린치 비율 = (이익성장률% + 배당수익률%) ÷ PER. 린치 기준 1.5 이상 양호, 2 이상 우수."""
-    per, g = s.get("per"), s.get("earn_growth")
+    per, g = s.get("per"), growth_of(s)
     if not per or per <= 0 or g is None:
         return None
     return (g * 100 + (s.get("div_yield") or 0)) / per
@@ -339,6 +378,7 @@ def graham_num(s):
 
 def enrich(rows):
     for s in rows:
+        s["_g"] = growth_of(s)
         s["peg"] = peg_of(s)
         s["_lynch"] = lynch_ratio(s)
         s["_graham"] = graham_num(s)
@@ -436,7 +476,7 @@ GURUS = [
                 "연 15~50% 구간만 본다.",
         "rules": [
             ("PEG 1.0 이하", between("peg", 0.01, 1.0)),
-            ("이익성장(전년 동기 대비) 15~50%", between("earn_growth", 0.15, 0.50)),
+            ("이익성장 연 15~50% (한국 약 3년 평균 · 미국 전년 대비)", between("_g", 0.15, 0.50)),
             ("PER 30배 이하 (흑자)", between("per", 0.1, 30)),
             ("부채/자본 80% 이하", le("debt_to_equity", 80)),
             ("충분한 규모", lambda s: (s.get("marcap") or 0) >= s["_min_cap"]),
@@ -610,6 +650,8 @@ def main():
     if not a.us_only:
         meta, dart = kr_universe(sb)
         rows += add_kr_capital(kr_rows(meta, dart))
+    if not a.us_only:
+        rows = add_long_growth(sb, rows)
     rows = enrich(add_price_stats(rows))
 
     picks, summary = apply_gurus(rows)
@@ -626,6 +668,17 @@ def main():
     for i in range(0, len(picks), 500):
         sb.table("guru_picks").upsert(picks[i:i + 500], on_conflict="guru,code").execute()
     print(f"\nguru_picks 적재: {len(picks)}행")
+
+    # 날짜별 이력 — 위 표는 매주 갈아끼워 과거가 안 남는다. 표가 아직 없으면(sql/redesign_3screens.sql) 건너뛴다
+    today = dt.date.today().isoformat()
+    hist = [{"run_dt": today, **{k: p[k] for k in ("guru", "code", "market", "name", "rank", "score", "close")}}
+            for p in picks]
+    try:
+        for i in range(0, len(hist), 500):
+            sb.table("guru_history").upsert(hist[i:i + 500], on_conflict="run_dt,guru,code").execute()
+        print(f"guru_history 적재: {today} {len(hist)}행")
+    except Exception as e:
+        print(f"⚠️ guru_history 기록 못 함 — sql/redesign_3screens.sql 실행이 필요합니다 ({str(e)[:80]})")
 
     # '종목' 탭(stock_meta)의 한국 PER·PBR·ROE 를 여기서 만든 DART 값으로 덮는다 — 안 그러면 같은 종목이
     # 종목 탭(야후, 우선주 미보정·연결 순이익)과 구루 탭(DART 지배주주·우선주 보정)에서 다른 PER 로 보였다

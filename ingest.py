@@ -27,22 +27,26 @@ sb = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SERVICE_KEY"
 #   유동성(L) 지표: us_10y·us_3m(금리·커브), dxy(달러), hyg·lqd(신용 스프레드) → 미국 계정에.
 #     한국 유동성은 국내물(국고채3·10년, 회사채3년 AA- via ECOS) + usdkrw(원/달러)로 계산.
 #     ↳ 커브(국고채10-3년)·신용(회사채-국고채)까지 국내물로 → 미국 지수와 뚜렷이 갈라짐.
-#   물가(I) 지표: tip·ief(기대인플레=물가연동채/국채), uso(유가), dbc(원자재), dbb(산업금속) → 미국 계정에.
+#   물가(I) 지표: us_be10y(기대인플레, FRED), wti(유가), 곡물 3종, copper(구리) → 미국 계정에.
 #     원자재·유가는 글로벌이라 한국 물가에도 그대로 작용. 한국은 여기에 usdkrw(원 약세=수입물가)를 더해 계산.
 JOBS = {
-    "US": {"vix": "^VIX", "us_index": "^GSPC", "us_nasdaq": "^IXIC", "us_dow": "^DJI",
-           "us_bond": "TLT",
-           "rsp": "RSP", "spy": "SPY",
+    "US": {"us_index": "^GSPC", "us_nasdaq": "^IXIC", "us_dow": "^DJI",
            "us_10y": "^TNX", "us_3m": "^IRX", "dxy": "DX-Y.NYB",
            "hyg": "HYG", "iei": "IEI",
-           "tip": "TIP", "ief": "IEF", "uso": "USO", "dbc": "DBC", "dbb": "DBB",
            "wti": "CL=F", "copper": "HG=F", "gsci": "^SPGSCI",
-           "corn": "ZC=F", "wheat": "ZW=F", "soy": "ZS=F",
-           # ↓ 자산배분(allocation.py)용. 금·은은 선물이 ETF보다 이력이 길다(2000~, GLD는 2004~).
-           #   은은 자산 카드가 아니라 금/은 비율(금 밸류에이션 렌즈)의 재료로만 쓴다.
+           "corn": "ZC=F", "wheat": "ZW=F", "soy": "ZS=F"},
+    "KR": {"kr_index": "^KS11", "kr_kosdaq": "^KQ11", "usdkrw": "USDKRW=X"},
+}
+
+# 2026-12-23 화면을 셋으로 줄이면서 자동 수집에서 뺀 것 — 심리 점수(sentiment.py)·자산배분(allocation.py)의 재료.
+# 그 스크립트를 다시 돌릴 일이 있으면 `python ingest.py --extra` 로 이것까지 받는다(DB에 있는 과거 값은 그대로 있다).
+# --extra 는 KRX 로그인이 필요한 투자자별 순매수·공매도도 함께 받는다.
+EXTRA_JOBS = {
+    "US": {"vix": "^VIX", "us_bond": "TLT", "rsp": "RSP", "spy": "SPY",
+           "tip": "TIP", "ief": "IEF", "uso": "USO", "dbc": "DBC", "dbb": "DBB",
+           # 금·은은 선물이 ETF보다 이력이 길다(2000~, GLD는 2004~). 은은 금/은 비율의 재료로만 쓴다.
            "gold": "GC=F", "silver": "SI=F", "btc": "BTC-USD"},
-    "KR": {"kr_index": "^KS11", "kr_bond": "148070.KS", "kr_kosdaq": "^KQ11",
-           "usdkrw": "USDKRW=X"},
+    "KR": {"kr_bond": "148070.KS"},
 }
 
 # indicator_raw.code → indicator_meta.code FK가 있어, 메타에 없는 코드는 적재가 통째로 막힌다.
@@ -254,7 +258,6 @@ def run_ecos():
 ECOS_CYCLE_STAT = "901Y067"
 ECOS_CYCLE_ITEMS = {              # code → (ECOS 항목코드, 메타 name)
     "kr_coincident": ("I16D", "동행지수 순환변동치"),
-    "kr_leading":    ("I16E", "선행지수 순환변동치"),
 }
 
 
@@ -508,6 +511,9 @@ FRED_ITEMS = {                    # code → (FRED series id, 메타 name)
     "us_real10y": ("DFII10", "미 10년 실질금리(TIPS)"),
     # 신용스프레드 조기경보 — 닷컴·금융위기 모두 주가 고점 시점엔 좁았고(2.09 / 1.90)
     # 6개월에 걸쳐 벌어졌다(2.52 / 3.38). HYG/IEI 기반 c_credit 은 상대값이라 이 수준 비교가 안 된다.
+    # 기대인플레(국채−물가연동채 금리차). 예전엔 TIP÷IEF 가격비로 어림했는데 두 ETF 의 만기가 달라
+    # 금리 움직임이 섞였다(백분위끼리 상관 0.83, 2026-12-23 대조). 물가 점수(inflation.py)가 쓴다.
+    "us_be10y": ("T10YIE", "미 10년 기대인플레"),
     "us_credit_spread": ("BAA10Y", "신용스프레드(무디스 Baa − 미10년)"),
 }
 
@@ -548,7 +554,11 @@ def run_fred():
 
 if __name__ == "__main__":
     # 인자 없으면 미국+한국 둘 다 (크론이 인자 없이 호출). `python ingest.py KR` 로 개별 실행도 가능.
-    markets = [a.upper() for a in sys.argv[1:]] or ["US", "KR"]
+    extra = "--extra" in sys.argv
+    markets = [a.upper() for a in sys.argv[1:] if not a.startswith("-")] or ["US", "KR"]
+    if extra:
+        for m in markets:
+            JOBS[m].update(EXTRA_JOBS[m])
     for m in markets:
         run(m)
     if "US" in markets:                            # 미국 실질금리(FRED)는 yfinance 뒤에 별도 수집
@@ -557,5 +567,6 @@ if __name__ == "__main__":
         run_ecos()
         run_ecos_cycle()                           # 경기 선행·동행지수 순환변동치(월별)
         run_kr_index_long()                        # 월말 코스피 장기(경기 국면 통계용)
-        run_kr_investor()                          # 코스피·코스닥 투자자별 순매수 + 거래대금
-        run_kr_shorting()                          # 코스피·코스닥 투자자별 공매도 (둘 다 KRX 로그인 필요)
+        if extra:
+            run_kr_investor()                      # 코스피·코스닥 투자자별 순매수 + 거래대금
+            run_kr_shorting()                      # 코스피·코스닥 투자자별 공매도 (둘 다 KRX 로그인 필요)

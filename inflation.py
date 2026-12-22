@@ -1,7 +1,7 @@
 # inflation.py — indicator_raw 읽어 물가지수 I(t) 계산 → inflation_daily (미국 + 한국)
 # 4성분(정규화 후 평균, 높을수록 '물가 압력↑'). CPI는 월간·후행이라, 시장이 매일 반영하는
-# '물가 압력'을 유동성과 똑같은 방식(시장 데이터·퍼센타일)으로 잰다. FRED 키 불필요.
-#   기대인플레(TIP/IEF) + 에너지(WTI) + 식품(곡물 3종) + 산업금속(구리)
+# '물가 압력'을 유동성과 똑같은 방식(시장 데이터·퍼센타일)으로 잰다.
+#   기대인플레(FRED T10YIE — 2026-12 이전엔 TIP÷IEF 가격비로 어림) + 에너지(WTI) + 식품(곡물 3종) + 산업금속(구리)
 #
 # v0(USO·DBC·DBB) 에서 바뀐 이유 — 둘 다 구조적 결함이었다:
 #   ① 선물 롤오버 ETF는 콘탱고에서 가격이 깎여 '물가 수준'의 대리변수가 못 된다.
@@ -29,7 +29,7 @@ except Exception:
 load_dotenv()
 sb = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SERVICE_KEY"])
 
-NEEDED = ["tip", "ief", "usdkrw", "wti", "copper", "corn", "wheat", "soy", "gsci"]
+NEEDED = ["us_be10y", "kr_index", "usdkrw", "wti", "copper", "corn", "wheat", "soy", "gsci"]
 GRAINS = ["corn", "wheat", "soy"]          # 등가중 곡물지수로 합성 → 식품 성분
 # 성분 점수(0~100)만 보면 "에너지 90"이 무슨 뜻인지 와닿지 않아, 대응하는 원물 시세를 같이 싣는다.
 #   c_energy→WTI · c_metal→구리 · c_food→곡물(지수라 카드엔 안 씀) · 한국은 원/달러도
@@ -70,14 +70,36 @@ def band(v):
     return "극단고물가"
 
 
+GLOBAL = ["us_be10y", "wti", "copper"] + GRAINS     # 미국 시간에 정해지는 값들
+
+
+def known_at_kr_close(w, cols):
+    """한국 거래일 d 의 마감 시점에 이미 나와 있던 미국 값 = d '전날까지'의 마지막 값.
+    같은 날짜의 미국 종가는 한국 마감 뒤에 나온다 — 그대로 붙이면 반나절 미래를 미리 쓴다(2026-12 수정)."""
+    days = w["kr_index"].dropna().index
+    out = {}
+    for c in cols:
+        s = w[c].dropna()
+        s.index = s.index + pd.Timedelta(days=1)
+        out[c] = s.reindex(days, method="ffill", tolerance=pd.Timedelta(days=10))
+    return pd.DataFrame(out)
+
+
 def compute(w, market):
-    cols = ["tip", "ief", "wti", "copper"] + GRAINS + (["usdkrw"] if market == "KR" else [])
-    d = w[cols].dropna()
+    if market == "KR":
+        g = known_at_kr_close(w, GLOBAL + ["gsci"])
+        g["usdkrw"] = w["usdkrw"].dropna().reindex(g.index, method="ffill", tolerance=pd.Timedelta(days=5))
+        w = g
+        d = w[GLOBAL + ["usdkrw"]].dropna()
+    else:
+        w = w.copy()
+        w["us_be10y"] = w["us_be10y"].ffill(limit=5)       # FRED 는 하루 늦다 — 최신 행이 통째로 빠지지 않게
+        d = w[GLOBAL].dropna()
     grain = (d[GRAINS] / d[GRAINS].iloc[0]).mean(axis=1)   # 등가중 곡물지수(옥수수·밀·대두)
     # 한국은 실제로 치르는 값이 원화 기준 → 원자재에 원/달러를 곱한다. 기대인플레는 글로벌 공통.
     fx = d["usdkrw"] if market == "KR" else 1.0
 
-    c_be = pct_rank(d["tip"] / d["ief"])          # 물가연동채/국채↑ = 기대인플레↑
+    c_be = pct_rank(d["us_be10y"])                 # 채권시장이 보는 10년 기대인플레
     c_energy = pct_rank(d["wti"] * fx)            # 유가↑ = 물가↑
     c_food = pct_rank(grain * fx)                 # 곡물↑ = 식품물가↑
     c_metal = pct_rank(d["copper"] * fx)          # 구리↑ = 실물수요·물가↑
@@ -115,6 +137,17 @@ def main(markets):
                 v = r.get("raw_" + c)
                 row["raw_" + c] = None if pd.isna(v) else round(float(v), 4 if c == "copper" else 2)
             rows.append(row)
+        # 계산하는 날짜 집합이 바뀔 수 있어(휴장일 처리) 이번에 안 나온 날의 옛 행은 지운다
+        keep, have, s = {r["dt"] for r in rows}, [], 0
+        while True:
+            p = sb.table("inflation_daily").select("dt").eq("market", market).order("dt").range(s, s + 999).execute().data
+            have += [x["dt"] for x in p]
+            s += 1000
+            if len(p) < 1000:
+                break
+        old = [x for x in have if x not in keep]
+        for i in range(0, len(old), 100):
+            sb.table("inflation_daily").delete().eq("market", market).in_("dt", old[i:i + 100]).execute()
         for i in range(0, len(rows), 1000):
             sb.table("inflation_daily").upsert(rows[i:i + 1000], on_conflict="market,dt").execute()
         print(f"[{market}] I(t) 적재 완료: {len(rows)}일")

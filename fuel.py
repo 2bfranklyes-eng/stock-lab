@@ -82,17 +82,23 @@ def compute_us():
 
 
 # ── 한국: ECOS 월간(M2·수급) ──
-def ecos_m(stat, item, start="200401"):
+def ecos_m(stat, item, item2=None, start="200401"):
+    """월별 한 계열. 둘째 분류(ITEM_CODE2)가 있는 표는 item2 를 반드시 지정한다 — 안 그러면 한 달에 여러
+    행이 오고 나중 행이 앞을 덮는다. 901Y055(투자자별 거래)가 그랬다: 거래대금(VA) 뒤에 거래량(VO)이 와서
+    2026-12 까지 외국인 '금액'이 아니라 '주식 수'로 실탄 점수를 냈다(2026-07: 9.9조 순매도인데 +로 들어감)."""
     end = pd.Timestamp.today().strftime("%Y%m")
     url = (f"https://ecos.bok.or.kr/api/StatisticSearch/{ECOS_KEY}/json/kr/1/1000/"
-           f"{stat}/M/{start}/{end}/{item}")
+           f"{stat}/M/{start}/{end}/{item}" + (f"/{item2}" if item2 else ""))
     d = json.loads(urllib.request.urlopen(url, timeout=30).read().decode("utf-8"))
     s = {}
     for r in d.get("StatisticSearch", {}).get("row", []):
         v, t = r.get("DATA_VALUE", "").strip(), r.get("TIME", "")
         if v not in ("", "-") and len(t) == 6:
+            k = pd.Timestamp(f"{t[:4]}-{t[4:6]}-01")
+            if k in s:                            # 같은 달이 두 번 = 분류를 덜 지정한 것. 조용히 덮지 않는다
+                raise ValueError(f"ECOS {stat}/{item}: {t} 값이 여러 개 — item2 를 지정하세요")
             try:
-                s[pd.Timestamp(f"{t[:4]}-{t[4:6]}-01")] = float(v)
+                s[k] = float(v)
             except ValueError:
                 pass
     return pd.Series(s).sort_index()
@@ -103,7 +109,7 @@ def compute_kr():
         print("[KR] ECOS_API_KEY 없음 — 한국 실탄 건너뜀")
         return None
     m2 = ecos_m("161Y008", "BBGA00")             # M2 말잔
-    foreign = ecos_m("901Y055", "S22CC")         # 외국인 순매수(월)
+    foreign = ecos_m("901Y055", "S22CC", "VA") / 1e6   # 외국인 순매수 금액(월, 백만원 → 조원)
     d = pd.DataFrame({"m2": m2, "foreign": foreign}).dropna()
     m2_yoy = d["m2"].pct_change(12) * 100
     c1 = pct_rank(m2_yoy, 60)                     # M2 증가율↑ = 돈 풀림
@@ -112,7 +118,7 @@ def compute_kr():
     F = pd.concat([c1, c2], axis=1).mean(axis=1).ewm(span=3).mean()
     out = pd.DataFrame({"f_score": F, "c1": c1, "c2": c2,
                         "raw1": m2_yoy,                          # M2 YoY(%)
-                        "raw2": d["foreign"]}).dropna()          # 외국인 순매수(월)
+                        "raw2": d["foreign"]}).dropna()          # 외국인 순매수(월, 조원)
     out["c3"] = None
     out["raw3"] = None
     out["raw4"] = None

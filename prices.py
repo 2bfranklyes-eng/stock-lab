@@ -15,11 +15,10 @@ load_dotenv()
 sb = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SERVICE_KEY"])
 # 시장별로 공개할 지수들. 첫 번째가 대표 지수(다른 계산·백테스트가 쓰는 기준).
 #   경기 순환변동치(월별)도 여기 실어 공개한다 — 프론트의 「경기 국면」 카드가 읽는다.
-#   지수는 아니지만 (market, dt, code, close) 구조가 그대로 맞고, 이 표는 market 단위로
-#   전량 교체되므로 여기 등록해 두지 않으면 다음 크론에서 지워진다.
+#   지수는 아니지만 (market, dt, code, close) 구조가 그대로 맞아 함께 싣는다.
 CODES = {"US": ["us_index", "us_nasdaq", "us_dow"],   # S&P500 / 나스닥 / 다우
          "KR": ["kr_index", "kr_kosdaq",              # 코스피 / 코스닥
-                "kr_coincident", "kr_leading",        # 동행·선행지수 순환변동치
+                "kr_coincident",                      # 동행지수 순환변동치
                 "kr_index_m"]}                        # 월말 코스피 장기(1996~)
 
 
@@ -42,7 +41,8 @@ def run(market):
         got = fetch(market, code)
         recs += [{"market": market, "dt": x["dt"], "code": code, "close": x["value"]} for x in got]
         print(f"  [{market}] {code}: {len(got)}행")
-    sb.table("price_daily").delete().eq("market", market).execute()   # 전량 교체
+    # 여기서 싣는 코드만 교체한다 — 같은 표에 env.py 가 환경 점수(env_*)·쏠림(br_*)을 함께 싣는다
+    sb.table("price_daily").delete().eq("market", market).in_("code", CODES[market]).execute()
     for i in range(0, len(recs), 1000):
         sb.table("price_daily").insert(recs[i:i + 1000]).execute()
     print(f"[{market}] price_daily 적재 완료: 총 {len(recs)}행")
