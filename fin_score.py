@@ -170,6 +170,11 @@ def main():
     run_at = datetime.now(timezone.utc).isoformat()
 
     uni = {u["code"]: u for u in fin_hist.universe()}
+    # 거르기는 월말 값으로 하되, 화면에 보이는 시총·PER·PBR 은 최근 거래일 시총으로
+    caps = fin_hist.latest_caps()
+    print(f"최근 시총 {sum(c in caps for c in uni):,}/{len(uni):,}종목 (나머지는 월말 값)")
+    for c, u in uni.items():
+        u["mktcap"] = caps.get(c) or u.get("mktcap")
     corp = {c["code"]: c for c in load("dart_corp", "code,fin_kind")}
     owner = {c["code"]: c for c in load("dart_fin", "code,net_income_owner,equity_owner")}
     audit, evf = {}, {}
@@ -220,7 +225,8 @@ def main():
         ni = ow["net_income_owner"] if ow.get("net_income_owner") is not None else m.pop("_net", None)
         eq = ow["equity_owner"] if ow.get("equity_owner") is not None else m.pop("_eq", None)
         # 외국기업(코드 9…)은 재무가 위안·달러라 원화 시총과 나누면 엉뚱한 값이 된다(실측 오가닉티코스메틱 약 200배)
-        krw = not code.startswith("9")
+        # 국내 회사도 달러로 내는 곳이 있다(두산밥캣·아남전자) — 배수로 가려낸다
+        krw = not code.startswith("9") and not fin_hist.foreign_books(cap, eq)
         m["per"] = cap / ni if krw and cap and ni and ni > 0 else None
         m["pbr"] = cap / eq if krw and cap and eq and eq > 0 else None
         recs.append({"code": code, "name": u.get("name"), "market": u.get("market"),

@@ -112,6 +112,31 @@ def universe():
     return out
 
 
+# 재무제표를 달러·위안으로 내는 회사(실측: 두산밥캣·아남전자·코오롱티슈진)는 원화 시총과 나누면 PBR 이 800~27,000배로
+# 나온다. DB 에 통화 칸이 없어 배수로 가려낸다 — 원화 회사의 실측 최고는 100배 안팎이다(2026-12-21).
+FX_PBR = 300
+
+
+def foreign_books(cap, eq):
+    """시총 ÷ 자본이 말이 안 되게 크면 통화가 다른 것으로 본다 → PER·PBR 을 비운다."""
+    return bool(cap and eq and eq > 0 and cap / eq > FX_PBR)
+
+
+def latest_caps():
+    """가장 최근 거래일의 시총 {code: mktcap}. universe() 의 시총은 월말 값이라 PER·PBR 에 쓰면 최대 한 달 늦는다
+    (실측 2026-12: 안랩 1.98조 → 3.67조). 여기 없는 종목은 월말 값을 그대로 쓴다."""
+    last = sb.table("stock_daily").select("dt").order("dt", desc=True).limit(1).execute().data
+    out, off = {}, 0
+    while last:
+        d = (sb.table("stock_daily").select("code,mktcap").eq("dt", last[0]["dt"])
+             .order("code").range(off, off + 999).execute().data)
+        out.update({x["code"]: x["mktcap"] for x in d if x["mktcap"]})
+        off += 1000
+        if len(d) < 1000:
+            break
+    return out
+
+
 def corp_info(uni, cmap):
     """종목 → dart_corp 행. 없거나 30일 지난 것만 company.json 으로 채운다(종목당 1콜)."""
     have, off = {}, 0

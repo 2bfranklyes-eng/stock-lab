@@ -31,6 +31,8 @@ import requests
 import yfinance as yf
 from dotenv import load_dotenv
 
+from fin_hist import foreign_books
+
 try:  # 윈도우 콘솔(cp949)에서도 한글·기호 출력이 깨지지 않게
     sys.stdout.reconfigure(encoding="utf-8")
 except Exception:
@@ -215,6 +217,10 @@ def kr_rows(uni, dart):
         # 밸류에이션 분자: 주가 × 회사 전체 주식수 (= 이 회사를 통째로 살 때의 값을
         # '이 클래스 주가'로 환산한 것). 규모 판정·화면 표시에 쓰는 marcap 은 그대로 둔다.
         mv = px * tot_shares.get((d or {}).get("corp_code") or r["code"], 0) if px else None
+        # 재무가 달러·위안인 회사는 원화 시총과 못 나눈다 → PER·PBR·이익수익률을 비운다(두산밥캣 PER 12,631 로 보였다)
+        ebit = (d or {}).get("ebit")
+        if foreign_books(mv, eq):
+            ni = eq = ebit = None
         # DART 행이 있으면 적자·자본잠식은 PER·PBR 없음 — 야후 값(우선주 미보정·다른 분기)으로 메우면
         # DART 로는 적자인 회사가 양수 PER 로 보였다
         per = mv / ni if mv and ni and ni > 0 else (None if d else r.get("per"))
@@ -234,7 +240,7 @@ def kr_rows(uni, dart):
             "div_yield": r.get("div_yield"),
             "ev_ebitda": r.get("ev_ebitda"),
             # 마법공식 한국판 전용 — DART 라야 나오는 값들
-            "roic": (d or {}).get("roic"), "ebit": (d or {}).get("ebit"),
+            "roic": (d or {}).get("roic"), "ebit": ebit,
             "_mv": mv,          # 밸류에이션용 분자(우선주 보정본). 이익수익률도 이걸로 나눈다
             "_nci": nci,        # 비지배지분 — 이익수익률 분모에 더한다(EBIT 는 자회사 몫까지 100% 잡히므로)
             "fiscal_q": (d or {}).get("fiscal_q") or r.get("fiscal_q"),
