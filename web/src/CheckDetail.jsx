@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import {
   XAxis, YAxis, Tooltip, ResponsiveContainer, ReferenceLine, CartesianGrid, ComposedChart, BarChart, Bar, LineChart, Line,
 } from 'recharts'
+import { FinLine, PreCheck } from './Check'
 import { readAll, won, MK_KO } from './lib'
 
 export const CK_AXES = [
@@ -43,7 +44,10 @@ export const CK_FLAG = {
   현금흐름확인: { lv: 'info', d: 'FCF 마진이 ±60%를 넘는다 — 고객 예치금 등이 섞였을 수 있다' },
   보고서지연: { lv: 'info', d: '다른 종목보다 2분기 넘게 뒤처진 보고서' },
 }
-export const ckFlagLv = (f) => CK_FLAG[f.split(' ')[0]]?.lv || 'info'
+const ckFlagLv = (f) => CK_FLAG[f.split(' ')[0]]?.lv || 'info'
+// 존립이 걸린 표시(자본잠식·계속기업·부실공시)만 표와 점검에 올린다. 나머지는 상세에 참고로만 —
+// 재고·매출채권·현금흐름·부채비율은 과거에 큰 손실을 거의 못 걸러냈다(2026-12-23 측정)
+export const badFlags = (s) => (s.flags || []).filter((f) => ckFlagLv(f) === 'bad')
 export const CK_ST = { active: '유지', watch: '관찰', drop: '제외' }
 const CK_EV = {
   cb: ['CB 발행', 'warn'], bw: ['BW 발행', 'warn'], eb: ['EB 발행', 'warn'], rights: ['유상증자', 'warn'],
@@ -131,8 +135,8 @@ function CkReview({ r }) {
   )
 }
 
-// 종목 상세 — 분기 추이(3개월 값), 공시 사건, 감사의견, 점검 기록. 열릴 때 그 종목 것만 읽는다.
-export function CheckDetail({ s, w, onClose, children }) {
+// 종목 상세 — 사기 전 점검, 분기 추이(3개월 값), 공시 사건, 감사의견, 점검 기록. 열릴 때 그 종목 것만 읽는다.
+export function CheckDetail({ s, w, held, onClose, children }) {
   const [x, setX] = useState(null)
   useEffect(() => {
     let alive = true
@@ -174,6 +178,7 @@ export function CheckDetail({ s, w, onClose, children }) {
           {w && <> · 관심종목 <b>{CK_ST[w.status]}</b>{w.added_at && ` (${w.added_at}부터)`}</>}</span>
         <button className="ck-close" onClick={onClose} aria-label="닫기">✕</button>
       </div>
+      <PreCheck s={s} held={held} bad={badFlags(s)} fin={!x ? '불러오는 중…' : x.err ? '불러오지 못했어요' : <FinLine qs={x.qs} rv={x.rv.length > 0} q={ckQ} />} />
       {s.score != null && (
         <div className="ck-axes">
           {CK_AXES.map((a) => (
@@ -185,9 +190,13 @@ export function CheckDetail({ s, w, onClose, children }) {
         </div>
       )}
       {(s.flags || []).length > 0 && (
-        <p className="note">{(s.flags || []).map((f) => (
-          <span key={f} className="ck-legend"><i className={'ck-flag ' + ckFlagLv(f)}>{f}</i>{CK_FLAG[f.split(' ')[0]]?.d}</span>
-        ))}</p>
+        <details className="fold">
+          <summary>보고서에서 눈에 띈 점 {s.flags.length}개 (참고)</summary>
+          <p className="note">{s.flags.map((f) => (
+            <span key={f} className="ck-legend"><i className={'ck-flag ' + ckFlagLv(f)}>{f}</i>{CK_FLAG[f.split(' ')[0]]?.d}</span>
+          ))}</p>
+          <p className="note">재고, 매출채권, 현금흐름 표시는 과거에 크게 잃을 종목을 거의 걸러내지 못했어요. 그래서 위험 신호에 넣지 않았어요.</p>
+        </details>
       )}
 
       {!x ? <div className="col-msg">불러오는 중…</div> : x.err ? <div className="col-msg">불러오지 못했어요</div> : (

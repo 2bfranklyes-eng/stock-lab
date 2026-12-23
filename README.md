@@ -9,11 +9,15 @@ Supabase + Python 파이프라인 + React 대시보드. 매수 추천이 아니�
 | 화면 | 보는 것 | 만드는 스크립트 |
 |---|---|---|
 | 환경 | 유리·중간·불리 판정, 과거 성적, 추세·쏠림·경기 | `ingest` → `krx` → `prices` → `liquidity` · `inflation` · `fuel` → `env` |
-| 종목 후보 | 기업 점수, 구루식 조건, 확인할 것 | `screener` → `dart` → `guru` → `fin_hist` → `dart_events` → `fin_score` |
-| 내 종목 | 쏠림, 시장과의 차이, 보고서 요약, 매물대 | `review` · `ai_summary` · `profile --stocks` (보유 내역은 브라우저에만 저장) |
+| 종목 후보 | 기업 점수, 구루식 조건, 사기 전 점검 | `screener` → `dart` → `guru` → `fin_hist` → `dart_events` → `fin_score`, `check` |
+| 내 종목 | 산 뒤 점검, 쏠림, 보고서 요약, 매물대 | `check` · `review` · `ai_summary` · `profile --stocks` (보유 내역은 브라우저에만 저장) |
 
 - `env.py` — 돈의 값(L)·물가(I)·들어오는 돈(F)을 같은 무게로 평균한 뒤 지난 3년 중 순위로 판정
   → `price_daily` 의 `env_*`. 최근 20거래일에 오른 종목 비율(쏠림)은 `br_*`
+- `check.py` — 종목별 위험 신호 넷(급등·거래 과열·영업적자·주식 수 증가)과 '업종의 돈'(같이 움직이는 10종목의 거래대금 몫)
+  → Supabase Storage 공개 버킷 `web/check.json`. 매일 갱신, 무리는 토요일에 `--peers` 로 새로 묶는다. 시장 자료만 담는다
+- `check_backtest.py` — 점검 화면에 나오는 과거 비율을 다시 잰다 → `web/src/checkStats.json` (로컬 전용).
+  **기준을 바꾸면 이것도 다시 돌려 같이 커밋할 것** — 화면은 기준값과 비율을 이 파일에서만 읽는다
 - `screener.py` — 개별 종목 재무 스냅샷(한국 시총 상위 500) + 월말 종가 → `stock_meta`·`stock_monthly`
 - `dart.py` — 금감원 전자공시(DART) 원문 재무제표 → `dart_fin`. 야후 한국 재무는 결측이 커서
   (PER 31%·이익성장 40%) '기준 미달'과 '판정 불가'가 구분되지 않았다. DART 는 결측이 없고
@@ -23,8 +27,8 @@ Supabase + Python 파이프라인 + React 대시보드. 매수 추천이 아니�
   걸러 `guru_picks`. 한국 재무 = `dart_fin`, 시세·섹터·차입금 = `stock_meta`, 미국 = 야후 직접 수집
   → **`screener.py` → `dart.py` → `guru.py` 순서로 돌려야 한다**
 - `sql/` — 테이블 DDL(수동 생성용). 새 테이블 추가 시 여기 SQL을 Supabase SQL Editor에 실행
-- `web/` — Vite+React 대시보드 (GitHub Pages 배포). `App`(탭) · `Env` · `Candidates` · `Mine` · `CheckDetail`(종목 상세) · `CostMap`(매물대)
-- `.github/workflows/` — `deploy.yml`(Pages 배포), `refresh.yml`(화~토 오전 9시, 환경·매물대),
+- `web/` — Vite+React 대시보드 (GitHub Pages 배포). `App`(탭) · `Env` · `Candidates` · `Mine` · `Check`(사기 전·산 뒤 점검) · `CheckDetail`(종목 상세) · `CostMap`(매물대)
+- `.github/workflows/` — `deploy.yml`(Pages 배포), `refresh.yml`(화~토 오전 9시, 환경·매물대·점검),
   `refresh_kr.yml`(평일 오후 6시, 코스피 마감 반영), `screener.yml`(토요일, 재무·구루·점수·보고서 요약)
 
 ### 화면과 자동 실행에서 뺀 것
@@ -63,8 +67,10 @@ npm run dev        # http://localhost:5173/
 ```bash
 python ingest.py && python prices.py          # 원천 수집 → 공개용 지수
 python liquidity.py && python inflation.py && python fuel.py
-python env.py                                 # 환경 판정 (맨 마지막)
+python env.py                                 # 환경 판정 (지표들 다음)
+python check.py                               # 종목별 점검 (맨 마지막)
 python env.py --breadth-all                   # 쏠림을 처음부터 다시 (처음 한 번)
+python check_backtest.py                      # 점검의 과거 비율 다시 재기 (기준을 바꿨을 때, 1~2년에 한 번)
 ```
 
 ## 주의

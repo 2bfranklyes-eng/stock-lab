@@ -42,6 +42,15 @@ export async function readAll(table, cols, orders, where = (q) => q) {
   }
 }
 
+// 환경 점수(env_rank)의 단계 — env.py 머리말과 같은 기준. 「환경」 화면과 점검이 같은 말을 쓴다
+export const ENV_GOOD = 70, ENV_BAD = 30
+export const ENV_ST = {
+  good: { name: '유리', mark: '▲', cls: 'good', d: '과거에 이런 때는 이후 석 달 성적이 좋은 편이었어요.' },
+  mid: { name: '중간', mark: '■', cls: 'mid', d: '배경만으로는 어느 쪽이라고 말하기 어려운 때예요.' },
+  bad: { name: '불리', mark: '▼', cls: 'bad', d: '과거에 이런 때는 이후 석 달 성적이 나쁜 편이었어요.' },
+}
+export const envState = (r) => (r == null ? null : r >= ENV_GOOD ? 'good' : r <= ENV_BAD ? 'bad' : 'mid')
+
 // load() 를 한 번 부르고 { data, state } 로 돌려준다. deps 가 바뀌면 다시 부른다
 export function useLoad(load, deps) {
   const [r, setR] = useState({ data: null, state: 'loading' })
@@ -62,17 +71,31 @@ export function Gate({ state, children }) {
   return children()
 }
 
+// ── 점검 재료 ── check.py 가 매일 올리는 파일 하나와 오늘의 환경 점수(alt 는 물가를 3년 기준으로 잰 것 — 둘이 다르면 판정이 약하다).
+// 파일을 못 읽어도 나머지 화면은 그대로 떠야 하므로 실패하면 빈 값으로 둔다
+let checkOnce = null
+export function loadCheck() {
+  checkOnce ||= Promise.all([
+    fetch(`${import.meta.env.VITE_SUPABASE_URL}/storage/v1/object/public/web/check.json`)
+      .then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    supabase.from('price_daily').select('dt,code,close').eq('market', 'KR').in('code', ['env_rank', 'env_rank_alt'])
+      .order('dt', { ascending: false }).limit(4).then((r) => (code) => r.data?.find((x) => x.code === code) || null),
+  ]).then(([f, env]) => ({ dt: null, names: {}, s: {}, ...f, env: env('env_rank'), alt: env('env_rank_alt') }))
+  return checkOnce
+}
+
 // ── 종목 합치기 ──
-// 기업 점수(fin_score, DART) · 시세와 섹터(stock_meta) · 구루식 조건(guru_picks) · 관심종목(watch)을 종목당 한 줄로.
+// 기업 점수(fin_score, DART) · 시세와 섹터(stock_meta) · 구루식 조건(guru_picks) · 관심종목(watch) · 점검(chk)을 종목당 한 줄로.
 // 「종목 후보」와 「내 종목」이 같은 줄을 쓴다 — 화면마다 따로 읽으면 같은 종목이 다른 숫자로 보인다.
 let stocksOnce = null
 export function loadStocks() {
   stocksOnce ||= (async () => {
-    const [score, meta, picks, watch] = await Promise.all([
+    const [score, meta, picks, watch, check] = await Promise.all([
       readAll('fin_score', '*', ['code']),
       readAll('stock_meta', 'code,name,market,sector,close,marcap,per,pbr,roe,op_margin,div_yield,updated_at', ['code']),
       readAll('guru_picks', '*', ['guru', 'code']),
       readAll('watch', '*', ['code']),
+      loadCheck(),
     ])
     const m = new Map()
     const row = (code) => { let r = m.get(code); if (!r) { r = { code, gurus: {} }; m.set(code, r) } return r }
@@ -91,6 +114,7 @@ export function loadStocks() {
         currency: p.currency, per: p.per, pbr: p.pbr, roe: p.roe, op_margin: p.op_margin, fiscal_q: p.fiscal_q })
     }
     for (const w of watch) row(w.code).watch = w
+    for (const r of m.values()) r.chk = check.s[r.code] || null
     return [...m.values()].filter((r) => r.name).sort((a, b) => (b.cap || 0) - (a.cap || 0))
   })().catch((e) => { stocksOnce = null; throw e })
   return stocksOnce

@@ -1,8 +1,9 @@
-// 「내 종목」 — 들고 있는 것만 본다. 쏠려 있나 · 시장보다 약한가 · 보고서에서 나빠진 게 있나 · 남들은 얼마에 샀나.
+// 「내 종목」 — 들고 있는 것만 본다. 산 뒤 어긋났나 · 쏠려 있나 · 보고서에서 나빠진 게 있나 · 남들은 얼마에 샀나.
 // 구성은 이 브라우저(localStorage)에만 저장한다 — 서버의 표는 누구나 읽을 수 있어 보유 내역을 올리지 않는다.
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { CheckDetail, CkFlags } from './CheckDetail'
+import { AfterCheck, SigChips } from './Check'
+import { CheckDetail, CkFlags, badFlags } from './CheckDetail'
 import { DN, Gate, MK_KO, SECTOR_KO, UP, loadStocks, readAll, signed, useLoad } from './lib'
 
 const CostMap = lazy(() => import('./CostMap'))
@@ -15,7 +16,7 @@ export default function Mine() {
     <>
       <header>
         <h1>내 종목</h1>
-        <p className="lead">가진 종목과 비중을 넣어 두면 쏠림, 시장과의 차이, 분기보고서에서 바뀐 점을 모아 봅니다.
+        <p className="lead">가진 종목과 산 날을 넣어 두면 산 뒤에 어긋나고 있지 않은지, 한쪽에 쏠리지 않았는지 봅니다.
           <b> 이 브라우저에만 저장</b>되고 어디에도 올라가지 않아요.</p>
       </header>
       <Gate state={state}>{() => <Body stocks={data} />}</Gate>
@@ -47,6 +48,8 @@ async function loadMoves(codes) {
     const ev = adj.filter((e) => e.code === c)
     out[c] = ret(px.filter((r) => r.code === c).map((r) => ({ dt: r.dt,
       close: ev.reduce((p, e) => (r.dt < e.dt ? p * e.ratio : p), r.close) })))
+    // 시세가 멈춘 종목(매일 모으는 목록에서 빠짐)의 옛 값을 '최근'으로 보이지 않게
+    if (out[c] && Object.keys(ix).filter((d) => d > out[c].dt).length > 2) out[c] = null
     if (out[c]) out[c].idx = kospi(out[c])
   }
   const last = codes.map((c) => out[c]).filter((r) => r?.idx != null).sort((a, b) => (a.dt < b.dt ? 1 : -1))[0]
@@ -55,7 +58,7 @@ async function loadMoves(codes) {
 }
 
 function Body({ stocks }) {
-  const [items, setItems] = useState(load)          // [{code, w}]
+  const [items, setItems] = useState(load)          // [{code, w, name, d: 산 날, px: 1주 산 값}]
   const [q, setQ] = useState('')
   const [sel, setSel] = useState(null)
   useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(items)) } catch { /* 저장 불가 */ } }, [items])
@@ -70,7 +73,7 @@ function Body({ stocks }) {
   const k = q.trim().toLowerCase()
   const hits = k ? kr.filter((s) => (s.name.toLowerCase().includes(k) || s.code.includes(k)) && !items.some((i) => i.code === s.code)).slice(0, 6) : []
   const add = (s) => { setItems([...items, { code: s.code, w: 10, name: s.name }]); setQ('') }
-  const setW = (code, w) => setItems(items.map((x) => (x.code === code ? { ...x, w: Math.max(0, w || 0) } : x)))
+  const set = (code, v) => setItems(items.map((x) => (x.code === code ? { ...x, ...v } : x)))
   const drop = (code) => { setItems(items.filter((x) => x.code !== code)); if (sel === code) setSel(null) }
   const s = sel && mine.find((m) => m.code === sel)
 
@@ -92,7 +95,7 @@ function Body({ stocks }) {
           <>
             <div className="scr-wrap">
               <table className="stats scr mine-tbl">
-                <thead><tr><th>종목</th><th>금액 또는 비중</th><th>비율</th><th>최근 20거래일</th><th>코스피와 차이</th><th className="l">확인할 것</th><th /></tr></thead>
+                <thead><tr><th>종목</th><th>금액 또는 비중</th><th>비율</th><th>최근 20거래일</th><th>코스피와 차이</th><th className="l">위험 신호</th><th /></tr></thead>
                 <tbody>
                   {mine.map((m) => {
                     const r = mv.data?.[m.code], gap = r?.idx != null ? r.r - r.idx : null
@@ -100,11 +103,11 @@ function Body({ stocks }) {
                       <tr key={m.code} className={sel === m.code ? 'ck-sel' : ''}>
                         <td className="scr-name"><button className="nm" onClick={() => setSel(sel === m.code ? null : m.code)}>{m.s.name}</button>
                           <span>{m.s.none ? '재무 자료 없음' : SECTOR_KO[m.s.sector] || MK_KO[m.s.market]}{m.s.score != null && ` · 점수 ${m.s.score.toFixed(0)}`}</span></td>
-                        <td><input type="number" className="wnum" min="0" value={m.w} aria-label={`${m.s.name} 금액 또는 비중`} onChange={(e) => setW(m.code, +e.target.value)} /></td>
+                        <td><input type="number" className="wnum" min="0" value={m.w} aria-label={`${m.s.name} 금액 또는 비중`} onChange={(e) => set(m.code, { w: Math.max(0, +e.target.value || 0) })} /></td>
                         <td>{(m.p * 100).toFixed(0)}%</td>
                         <td style={{ color: r ? (r.r >= 0 ? UP : DN) : undefined }}>{r ? signed(r.r) : '—'}</td>
                         <td style={{ color: gap == null ? undefined : gap >= 0 ? UP : DN }}>{gap == null ? '—' : signed(gap, 1, '%p')}</td>
-                        <td className="ck-flags"><CkFlags flags={m.s.flags} /></td>
+                        <td className="ck-flags"><SigChips c={m.s.chk} /><CkFlags flags={badFlags(m.s)} /></td>
                         <td><button className="wdir" onClick={() => drop(m.code)}>빼기</button></td>
                       </tr>
                     )
@@ -112,17 +115,18 @@ function Body({ stocks }) {
                 </tbody>
               </table>
             </div>
-            <p className="note">종목 이름을 누르면 분기보고서 요약과 매물대가 열려요. 비중은 원이든 %든 같은 단위로만 넣으면 비율을 계산합니다.
+            <p className="note">종목 이름을 누르면 점검과 분기보고서, 매물대가 열려요. 비중은 원이든 %든 같은 단위로만 넣으면 비율을 계산합니다.
               {mv.data?._ref && <> 같은 기간({mv.data._ref.from} ~ {mv.data._ref.dt}) 코스피 {signed(mv.data._ref.idx)}{mv.data._ref.med != null && <>, 한가운데 종목 {signed(mv.data._ref.med)}</>}.</>}</p>
           </>
         )}
       </section>
 
       {s && (
-        <CheckDetail key={s.code} s={s.s} w={s.s.watch} onClose={() => setSel(null)}>
+        <CheckDetail key={s.code} s={s.s} w={s.s.watch} held onClose={() => setSel(null)}>
           <Suspense fallback={<div className="col-msg">불러오는 중…</div>}><CostMap code={s.code} /></Suspense>
         </CheckDetail>
       )}
+      {items.length > 0 && <AfterCheck mine={mine} set={set} />}
       {items.length > 0 && <Spread mine={mine} />}
       {items.length > 1 && <Past mine={mine} codes={codes} />}
     </>

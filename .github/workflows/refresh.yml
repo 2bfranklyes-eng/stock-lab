@@ -40,4 +40,5 @@ jobs:
       - run: python liquidity.py     # 돈의 값 L(t) → liquidity_daily
       - run: python inflation.py     # 물가 I(t) → inflation_daily
       - run: python fuel.py          # 들어오는 돈 F(t) → fuel_index
-      - run: python env.py           # 위 셋을 합친 환경 판정 + 쏠림 → price_daily (맨 마지막)
+      - run: python env.py           # 위 셋을 합친 환경 판정 + 쏠림 → price_daily (지표들 다음)
+      - run: python check.py         # 종목별 점검(위험 신호 넷 · 업종의 돈) → Storage web/check.json (맨 마지막)

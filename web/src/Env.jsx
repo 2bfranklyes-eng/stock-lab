@@ -5,16 +5,9 @@ import {
   LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceArea, CartesianGrid,
 } from 'recharts'
 import { supabase } from './supabaseClient'
-import { Gate, UP, DN, readAll, signed, useLoad } from './lib'
+import { ENV_BAD as BAD, ENV_GOOD as GOOD, ENV_ST as ST, Gate, UP, DN, envState as stateOf, readAll, signed, useLoad } from './lib'
 
 const H = 60                       // 판정 뒤 몇 거래일을 보나(약 석 달)
-const GOOD = 70, BAD = 30          // env.py 머리말과 같은 기준
-const ST = {
-  good: { name: '유리', mark: '▲', cls: 'good', d: '과거에 이런 때는 이후 석 달 성적이 좋은 편이었어요.' },
-  mid: { name: '중간', mark: '■', cls: 'mid', d: '배경만으로는 어느 쪽이라고 말하기 어려운 때예요.' },
-  bad: { name: '불리', mark: '▼', cls: 'bad', d: '과거에 이런 때는 이후 석 달 성적이 나쁜 편이었어요.' },
-}
-const stateOf = (r) => (r >= GOOD ? 'good' : r <= BAD ? 'bad' : 'mid')
 
 async function loadEnv() {
   // 코드별로 나눠 한꺼번에 받는다 — 묶어서 받으면 1,000행씩 줄줄이 기다린다

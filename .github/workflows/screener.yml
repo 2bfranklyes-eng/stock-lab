@@ -56,3 +56,7 @@ jobs:
       # 3분기 200종목 ≈ $6. 보고서 원문 내려받기(종목당 2건)로 DART 수백 건을 더 쓴다
       - run: python ai_summary.py --fq auto --todo 250 --load
         continue-on-error: true
+      # 같이 움직이는 종목 무리와 1년 평균 거래대금 몫을 새로 — 매일 도는 check.py 는 이걸 받아 쓰기만 한다.
+      # 실패해도 매일 작업이 2주 뒤에는 스스로 다시 만든다(check.PEER_OLD)
+      - run: python check.py --peers
+        continue-on-error: true
