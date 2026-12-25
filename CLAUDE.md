@@ -22,6 +22,7 @@
 - `web/src/adjust.js` ↔ `profile.py` 의 `split_adjust` — 수정주가 규칙
 - `web/src/lib.jsx` 의 `ENV_GOOD`·`ENV_BAD` ↔ `check_backtest.py` 의 `tier` — 환경 단계의 기준
 - `check.py` 의 기준 → `check_backtest.py` 와 `snap_backtest.py` 를 다시 돌리고 나온 json 도 같이 커밋
+- `supabase/functions/snap/index.ts` 의 사진 종류(`kind`)·사진 6장·사실 40개와 16,000자 ↔ `web/src/snapCalc.js` 의 `KIND`·`readPics`, `Snap.jsx` 의 `TOP`. 화면은 푸시로, 함수는 사용자가 손으로 올리므로 어느 쪽이 먼저 바뀌어도 돌아가게 고친다
 - 화면이나 스크립트를 더하거나 빼면 `README.md` 도
 
 ## 코드 모양

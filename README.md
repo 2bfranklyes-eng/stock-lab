@@ -18,8 +18,8 @@ Supabase + Python 파이프라인 + React 대시보드. 매수 추천이 아니�
   → Supabase Storage 공개 버킷 `web/check.json`. 매일 갱신, 무리는 토요일에 `--peers` 로 새로 묶는다. 시장 자료만 담는다
 - `check_backtest.py` — 점검 화면에 나오는 과거 비율을 다시 잰다 → `web/src/checkStats.json` (로컬 전용).
   **기준을 바꾸면 이것도 다시 돌려 같이 커밋할 것** — 화면은 기준값과 비율을 이 파일에서만 읽는다
-- `snap_backtest.py` — 「캡처로 보기」의 두 칸(1년 범위의 자리, 그날 거래)에 적는 과거 비율 → `web/src/snapStats.json` (로컬 전용, `check_backtest.py` 다음에)
-- `supabase/functions/snap/` — 「캡처로 보기」의 서버 함수. AI(Claude Opus 5.6)가 캡처의 숫자를 옮겨 적고, 앱이 계산한 사실 목록을 쉬운 말로 푼다.
+- `snap_backtest.py` — 「캡처로 보기」에 적는 과거 비율(1년 범위의 자리, 석 달·1년·하루 오르내림, 그날 거래)과, 재 봤지만 위험을 가려내지 못한 차트 모양(평균선 차례, 골든·데드크로스 등) → `web/src/snapStats.json` (로컬 전용, `check_backtest.py` 다음에)
+- `supabase/functions/snap/` — 「캡처로 보기」의 서버 함수. AI(Claude Opus 5.6)가 캡처 여섯 장까지에서 숫자와 차트 모양을 옮겨 적고, 그것과 앱이 계산한 사실을 합쳐 쉬운 말로 푼다.
   계산과 문장 검사는 `web/src/snapCalc.js` 가 한다 — 근거로 든 사실에 없는 숫자나 사라·팔라는 말이 든 문장은 화면에 내지 않는다
 - `screener.py` — 개별 종목 재무 스냅샷(한국 시총 상위 500) + 월말 종가 → `stock_meta`·`stock_monthly`
 - `dart.py` — 금감원 전자공시(DART) 원문 재무제표 → `dart_fin`. 야후 한국 재무는 결측이 커서
@@ -47,10 +47,10 @@ Supabase + Python 파이프라인 + React 대시보드. 매수 추천이 아니�
 3. **Edge Functions → Secrets** 에 두 값을 저장
    - `ANTHROPIC_API_KEY` — Claude Console 에서 새로 만든 API 키
    - `SNAP_PASS` — 앱에 넣을 암호. 다른 곳에서 쓰지 않는 12자 이상
-   - (선택) `SNAP_DAILY` — 하루에 AI 를 부르는 횟수. 없으면 40번이고, 캡처 하나에 두 번(읽기·정리) 쓴다
+   - (선택) `SNAP_DAILY` — 하루에 쓸 수 있는 횟수. 없으면 40번. 사진 두 장을 읽는 데 한 번, 분석에 한 번 쓴다(여섯 장을 읽고 분석하면 네 번). 쓴 돈은 앱에 어림해서 나온다
 4. 앱의 **종목 후보 → 캡처로 보기** 에 캡처를 붙여넣고 암호를 한 번 넣는다. 그 브라우저에만 저장된다
 
-`index.ts` 를 고치면 2번을 다시 한다(푸시해도 함수는 저절로 바뀌지 않는다). 그림과 글은 앱에 저장하지 않지만 Anthropic 에는 30일 동안 남는다.
+`index.ts` 를 고치면 **Edge Functions → snap → Code** 에서 안의 글을 모두 지우고 새 파일을 통째로 붙여넣은 뒤 **Deploy updates** 를 누른다. 푸시해도 함수는 저절로 바뀌지 않는다. 그림과 글은 앱에 저장하지 않지만 Anthropic 에는 30일 동안 남는다.
 
 ## 🖥️ 다른 컴퓨터에서 이어하기
 
