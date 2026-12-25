@@ -41,12 +41,18 @@ const NO = {
   fy: '12월 결산이 아닌 회사는 과거 통계에서 뺐어요.',
   small: '시가총액 500억 원이나 하루 거래 5억 원에 못 미치는 종목은 과거 통계에 없어요.',
 }
-const MONEY = {
+export const MONEY = {
   lo: ['빠짐', '이런 때 산 종목은 평균 수익이 낮은 편이었어요.'],
   mid: ['보통', '과거 성적이 가장 나았던 구간이에요.'],
   hi: ['몰림', '이런 때 산 종목은 크게 잃은 비율이 높은 편이었어요.'],
 }
-const moneyOf = (x) => (x == null ? null : x < T.lo ? 'lo' : x >= T.hi ? 'hi' : 'mid')
+export const moneyOf = (x) => (x == null ? null : x < T.lo ? 'lo' : x >= T.hi ? 'hi' : 'mid')
+// 지금 조건(환경 단계 × 신호 수)에 맞는 과거 칸. 붙일 수 없으면 why 에 까닭을 적는다. 캡처로 보기(snapCalc.js)도 이걸 쓴다
+export function past(c, k) {
+  const tier = envState(k.env?.close), alt = envState(k.alt?.close), no = unknown(c), n = Math.min(c.s.length, 3)
+  const why = NO[c.no] || (no.length ? `${no.map((x) => x.name).join(', ')} 신호를 확인할 자료가 모자라요.` : !tier ? '환경 점수를 읽지 못했어요.' : null)
+  return { tier, alt, no, n, why, cell: why ? null : R.env[tier].count[n] }
+}
 // 호가 단위로 맞춘다 — 증권사 앱에 알림을 걸 때 그대로 쓸 수 있게
 const tick = (p) => { const t = p < 2e3 ? 1 : p < 5e3 ? 5 : p < 2e4 ? 10 : p < 5e4 ? 50 : p < 2e5 ? 100 : p < 5e5 ? 500 : 1000; return Math.round(p / t) * t }
 const krw = (v) => v.toLocaleString() + '원'
@@ -92,9 +98,7 @@ export function PreCheck({ s, held, bad = [], fin }) {
       </div>
     )
   }
-  const e = k.env, tier = envState(e?.close), alt = envState(k.alt?.close), no = unknown(c), n = Math.min(c.s.length, 3)
-  const why = NO[c.no] || (no.length ? `${no.map((x) => x.name).join(', ')} 신호를 확인할 자료가 모자라요.` : !tier ? '환경 점수를 읽지 못했어요.' : null)
-  const cell = why ? null : R.env[tier].count[n]
+  const e = k.env, { tier, alt, no, n, why, cell } = past(c, k)
   const sp = tier && R.split[tier], m = moneyOf(c.x), late = Math.floor((Date.now() - Date.parse(k.dt)) / 864e5)
   const names = (c.pr || []).map((p) => k.names[p]).filter(Boolean)
   const month = new Date(); month.setMonth(month.getMonth() + 1)

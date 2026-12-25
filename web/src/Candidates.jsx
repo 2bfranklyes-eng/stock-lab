@@ -3,6 +3,7 @@
 import { useMemo, useRef, useState } from 'react'
 import { Limits, SIGS, SigChips, isClean } from './Check'
 import { CK_AXES, CK_FLAG, CheckDetail, CkFlags, badFlags } from './CheckDetail'
+import Snap from './Snap'
 import { GURUS } from './gurus'
 import { ENV_BAD, Gate, MK_KO, SECTOR_KO, cap, loadCheck, loadStocks, num, pct, sign, useLoad } from './lib'
 
@@ -40,6 +41,7 @@ function Body({ stocks, env }) {
   const [sort, setSort] = useState(null)          // null = 기본 순서(점수 순위, 구루를 고르면 그 구루의 순위)
   const [n, setN] = useState(STEP)
   const [sel, setSel] = useState(null)
+  const [extra, setExtra] = useState(null)        // 캡처로 찾았지만 아래 목록에는 없는 종목
   const top = useRef(null)
 
   const g = GURUS.find((x) => x.key === guru)
@@ -76,13 +78,14 @@ function Body({ stocks, env }) {
     setSel(code)
     setTimeout(() => top.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50)
   }
-  const s = sel && stocks.find((x) => x.code === sel)
+  const s = sel && (stocks.find((x) => x.code === sel) || (extra?.code === sel && extra))
 
   return (
     <>
       {env && env.close <= ENV_BAD && (
         <p className="note owarn-inline">⚠️ <b>지금 환경은 '불리'예요.</b> 좋은 회사도 이런 때는 같이 떨어진 적이 많습니다. <a href="#env">환경 보기</a></p>
       )}
+      <Snap stocks={stocks} onPick={(x) => { setExtra(x); setSel(x.code) }} />
       <div ref={top} className="anchor" />
       {s && (s.market === 'US' ? <UsDetail s={s} onClose={() => setSel(null)} />
         : <CheckDetail key={s.code} s={s} w={s.watch} onClose={() => setSel(null)}><GuruLines s={s} /></CheckDetail>)}

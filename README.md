@@ -9,7 +9,7 @@ Supabase + Python 파이프라인 + React 대시보드. 매수 추천이 아니�
 | 화면 | 보는 것 | 만드는 스크립트 |
 |---|---|---|
 | 환경 | 유리·중간·불리 판정, 과거 성적, 추세·쏠림·경기 | `ingest` → `krx` → `prices` → `liquidity` · `inflation` · `fuel` → `env` |
-| 종목 후보 | 기업 점수, 구루식 조건, 사기 전 점검 | `screener` → `dart` → `guru` → `fin_hist` → `dart_events` → `fin_score`, `check` |
+| 종목 후보 | 기업 점수, 구루식 조건, 사기 전 점검, 캡처로 보기 | `screener` → `dart` → `guru` → `fin_hist` → `dart_events` → `fin_score`, `check` |
 | 내 종목 | 산 뒤 점검, 쏠림, 보고서 요약, 매물대 | `check` · `review` · `ai_summary` · `profile --stocks` (보유 내역은 브라우저에만 저장) |
 
 - `env.py` — 돈의 값(L)·물가(I)·들어오는 돈(F)을 같은 무게로 평균한 뒤 지난 3년 중 순위로 판정
@@ -18,6 +18,9 @@ Supabase + Python 파이프라인 + React 대시보드. 매수 추천이 아니�
   → Supabase Storage 공개 버킷 `web/check.json`. 매일 갱신, 무리는 토요일에 `--peers` 로 새로 묶는다. 시장 자료만 담는다
 - `check_backtest.py` — 점검 화면에 나오는 과거 비율을 다시 잰다 → `web/src/checkStats.json` (로컬 전용).
   **기준을 바꾸면 이것도 다시 돌려 같이 커밋할 것** — 화면은 기준값과 비율을 이 파일에서만 읽는다
+- `snap_backtest.py` — 「캡처로 보기」의 두 칸(1년 범위의 자리, 그날 거래)에 적는 과거 비율 → `web/src/snapStats.json` (로컬 전용, `check_backtest.py` 다음에)
+- `supabase/functions/snap/` — 「캡처로 보기」의 서버 함수. AI(Claude Opus 5.6)가 캡처의 숫자를 옮겨 적고, 앱이 계산한 사실 목록을 쉬운 말로 푼다.
+  계산과 문장 검사는 `web/src/snapCalc.js` 가 한다 — 근거로 든 사실에 없는 숫자나 사라·팔라는 말이 든 문장은 화면에 내지 않는다
 - `screener.py` — 개별 종목 재무 스냅샷(한국 시총 상위 500) + 월말 종가 → `stock_meta`·`stock_monthly`
 - `dart.py` — 금감원 전자공시(DART) 원문 재무제표 → `dart_fin`. 야후 한국 재무는 결측이 커서
   (PER 31%·이익성장 40%) '기준 미달'과 '판정 불가'가 구분되지 않았다. DART 는 결측이 없고
@@ -27,7 +30,7 @@ Supabase + Python 파이프라인 + React 대시보드. 매수 추천이 아니�
   걸러 `guru_picks`. 한국 재무 = `dart_fin`, 시세·섹터·차입금 = `stock_meta`, 미국 = 야후 직접 수집
   → **`screener.py` → `dart.py` → `guru.py` 순서로 돌려야 한다**
 - `sql/` — 테이블 DDL(수동 생성용). 새 테이블 추가 시 여기 SQL을 Supabase SQL Editor에 실행
-- `web/` — Vite+React 대시보드 (GitHub Pages 배포). `App`(탭) · `Env` · `Candidates` · `Mine` · `Check`(사기 전·산 뒤 점검) · `CheckDetail`(종목 상세) · `CostMap`(매물대)
+- `web/` — Vite+React 대시보드 (GitHub Pages 배포). `App`(탭) · `Env` · `Candidates` · `Mine` · `Check`(사기 전·산 뒤 점검) · `CheckDetail`(종목 상세) · `Snap`(캡처로 보기) · `CostMap`(매물대)
 - `.github/workflows/` — `deploy.yml`(Pages 배포), `refresh.yml`(화~토 오전 9시, 환경·매물대·점검),
   `refresh_kr.yml`(평일 오후 6시, 코스피 마감 반영), `screener.yml`(토요일, 재무·구루·점수·보고서 요약)
 
@@ -35,6 +38,19 @@ Supabase + Python 파이프라인 + React 대시보드. 매수 추천이 아니�
 코드와 DB 값은 남아 있고 손으로 돌릴 수 있다. 재료가 필요하면 먼저 `python ingest.py --extra`.
 심리 점수(`sentiment`·`backtest`), 자산배분(`allocation*`), AI 사이클(`ai_cycle`), 지수 매물대(`profile --push`),
 주체별 수급·평가손익(`holders`·`cgo`, KRX 로그인 필요), 밴드별 통계(`*_backtest`), 검증용(`crossval*`·`factor`·`flowtest` 등).
+
+## 캡처로 보기 준비 (처음 한 번)
+앱 주소가 공개라서 API 키는 서버 함수에만 두고, 암호와 하루 횟수로 막는다. 모두 Supabase 대시보드에서 한다.
+
+1. **SQL Editor** 에 `sql/snap_use.sql` 을 붙여넣고 실행 (하루 횟수를 세는 표)
+2. **Edge Functions → Deploy a new function → Via Editor** 에서 이름을 `snap` 으로 짓고, `supabase/functions/snap/index.ts` 를 통째로 붙여넣어 배포
+3. **Edge Functions → Secrets** 에 두 값을 저장
+   - `ANTHROPIC_API_KEY` — Claude Console 에서 새로 만든 API 키
+   - `SNAP_PASS` — 앱에 넣을 암호. 다른 곳에서 쓰지 않는 12자 이상
+   - (선택) `SNAP_DAILY` — 하루에 AI 를 부르는 횟수. 없으면 40번이고, 캡처 하나에 두 번(읽기·정리) 쓴다
+4. 앱의 **종목 후보 → 캡처로 보기** 에 캡처를 붙여넣고 암호를 한 번 넣는다. 그 브라우저에만 저장된다
+
+`index.ts` 를 고치면 2번을 다시 한다(푸시해도 함수는 저절로 바뀌지 않는다). 그림과 글은 앱에 저장하지 않지만 Anthropic 에는 30일 동안 남는다.
 
 ## 🖥️ 다른 컴퓨터에서 이어하기
 
@@ -71,10 +87,12 @@ python env.py                                 # 환경 판정 (지표들 다음)
 python check.py                               # 종목별 점검 (맨 마지막)
 python env.py --breadth-all                   # 쏠림을 처음부터 다시 (처음 한 번)
 python check_backtest.py                      # 점검의 과거 비율 다시 재기 (기준을 바꿨을 때, 1~2년에 한 번)
+python snap_backtest.py                       # 캡처로 보기의 과거 비율 (위를 다시 쟀으면 이것도)
 ```
 
 ## 주의
 - **`service_role`(secret) 키**는 `.env` 에만. GitHub·클라이언트 노출 금지. (자동갱신 크론은 GitHub Secrets 사용)
+- 캡처로 보기의 `ANTHROPIC_API_KEY`·`SNAP_PASS` 는 Supabase 의 Edge Function Secrets 에만. 저장소와 `VITE_` 로 시작하는 값에 넣지 말 것(화면에 그대로 드러난다).
 - `anon` 키는 공개용(RLS 보호) → `web/.env.production` 에 커밋돼 있음.
 
 ## 매물대 모델을 바꾸고 싶다면
