@@ -15,7 +15,7 @@
 
 -- ── fin_q: 분기 재무 이력 ──────────────────────────────────────────────
 -- 손익·현금흐름은 '연초부터 누적'(_ytd) 그대로 둔다 — 보고서가 주는 값 그대로라야 검증이 된다.
--- 현금흐름표는 누적만 주고(3개월 칸이 없다), 사업보고서는 연간만 준다. 3개월 값은 아래 뷰가 뺄셈으로 만든다.
+-- 현금흐름표는 누적만 주고(3개월 칸이 없다), 사업보고서는 연간만 준다. 그런 3개월 값은 아래 뷰가 뺄셈으로 만든다.
 -- 12월 결산 법인만 담는다(결산월이 다르면 분기말 계산이 어긋난다 — 비금융 상장사 중 소수).
 create table if not exists public.fin_q (
   code            text not null,             -- 종목코드 '005930'
@@ -32,6 +32,9 @@ create table if not exists public.fin_q (
   ocf_ytd         double precision,          -- 영업활동현금흐름
   capex_ytd       double precision,          -- 유형+무형자산 취득 (양수)
   interest_ytd    double precision,          -- 이자의 지급 (양수, 현금흐름표)
+  revenue_3m      double precision,          -- 보고서에 적힌 3개월 값. 반기·3분기 손익에만 있다
+  op_income_3m    double precision,
+  net_income_3m   double precision,
   assets          double precision,
   liabilities     double precision,
   equity          double precision,
@@ -46,7 +49,8 @@ create table if not exists public.fin_q (
 );
 
 -- ── fin_q3m: 누적 → 분기 3개월 값 ─────────────────────────────────────
--- Q1 은 누적이 곧 3개월. 나머지는 '같은 해 직전 분기' 누적을 뺀다.
+-- Q1 은 누적이 곧 3개월. 반기·3분기 손익은 보고서에 적힌 3개월 값을 쓰고, 나머지는 '같은 해 직전 분기' 누적을 뺀다
+-- (적힌 값을 두고 빼면, 회사가 해 중간에 기준을 바꾼 분기가 틀린다 — sql/fin_q_3m.sql 머리말).
 -- 직전 분기가 비었거나 연결/별도가 바뀌었으면 null — 6개월치를 3개월로 착각하거나
 -- 연결에서 별도를 빼는 사고를 막는다(예: 올해부터 별도로 바뀐 회사).
 create or replace view public.fin_q3m with (security_invoker = on) as
@@ -71,11 +75,15 @@ with x as (
   from x
 )
 select code, fiscal_q, bsns_year, qn, reprt, fs_div, rcept_no, rcept_dt,
-       -- 매출은 음수가 될 수 없다. 음수면 회사가 과거를 다시 작성한 것(중단사업 재분류 등 — 이번 보고서는
-       -- 계속사업만, 직전 분기 누적은 옛 기준) → 빼면 틀린 값이라 비운다(2026-10-17 검토: 실측 16건, 최대 −7.4조)
-       case when first_q then revenue_ytd    when chain_ok and revenue_ytd >= p_rev then revenue_ytd - p_rev end as revenue,
-       case when first_q then op_income_ytd  when chain_ok then op_income_ytd  - p_op    end as op_income,
-       case when first_q then net_income_ytd when chain_ok then net_income_ytd - p_net   end as net_income,
+       -- 손익은 보고서에 적힌 3개월 값이 먼저다. 없을 때(4분기, 칸을 잘못 적은 보고서)만 누적을 뺀다.
+       -- 매출은 음수가 될 수 없다. 뺀 값이 음수면 회사가 과거를 다시 작성한 것(중단사업 재분류 등 — 이번 보고서는
+       -- 계속사업만, 직전 분기 누적은 옛 기준) → 틀린 값이라 비운다(2026-10-17 검토: 실측 16건, 최대 −7.4조)
+       case when first_q then revenue_ytd    when revenue_3m    is not null then revenue_3m
+            when chain_ok and revenue_ytd >= p_rev then revenue_ytd - p_rev end as revenue,
+       case when first_q then op_income_ytd  when op_income_3m  is not null then op_income_3m
+            when chain_ok then op_income_ytd  - p_op    end as op_income,
+       case when first_q then net_income_ytd when net_income_3m is not null then net_income_3m
+            when chain_ok then net_income_ytd - p_net   end as net_income,
        case when first_q then ocf_ytd        when chain_ok then ocf_ytd        - p_ocf   end as ocf,
        case when first_q then capex_ytd      when chain_ok then capex_ytd      - p_capex end as capex,
        case when first_q then interest_ytd   when chain_ok then interest_ytd   - p_int   end as interest,

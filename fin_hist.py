@@ -10,9 +10,10 @@
 #      12월 결산만 담는다(결산월이 다르면 분기말 계산이 어긋난다).
 #
 # 값은 보고서가 주는 그대로 둔다. 손익은 연초부터 누적(사업보고서는 연간), 현금흐름표는 원래 누적만 준다
-# (2026-10 실측: 손익은 3개월·누적 두 칸, 현금흐름은 누적 한 칸). 3개월 값은 fin_q3m 뷰가 뺄셈으로 만든다.
+# (2026-10 실측: 손익은 3개월·누적 두 칸, 현금흐름은 누적 한 칸). 반기·3분기 손익은 3개월 칸도 같이 담는다(_3m).
+# fin_q3m 뷰가 그 값을 먼저 쓰고, 없는 것(4분기 손익 · 현금흐름)만 누적을 빼서 3개월 값을 만든다.
 #
-# 실행:  python fin_hist.py              → 최근 14일 정기공시 + 처음 보는 종목 백필 (주 1회 크론)
+# 실행:  python fin_hist.py              → 최근 14일 정기공시 + 처음 보는 종목 백필 + 중간에 빠진 분기 (주 1회 크론)
 #        python fin_hist.py --backfill   → 유니버스 전체 2023 1분기~. 이미 있는 분기는 건너뛴다(재개 가능)
 #        python fin_hist.py --dry 005930 → 적재 없이 출력
 # DART 는 하루 2만 건 한도다(넘으면 status 020). 걸리면 거기까지 저장하고 멈춘다 — 다음 날 다시 돌리면 이어진다.
@@ -59,6 +60,8 @@ FLOW = {
                                "ifrs-full_InterestPaidClassifiedAsFinancingActivities"],
                      ["이자의지급", "이자지급", "이자의지급(영업)", "이자지급액"]),
 }
+# 보고서가 따로 적는 3개월 값의 자리 — 반기·3분기 손익에만 있다. 1분기는 누적이 곧 3개월이고, 사업보고서와 현금흐름표엔 없다.
+M3 = {"revenue_ytd": "revenue_3m", "op_income_ytd": "op_income_3m", "net_income_ytd": "net_income_3m"}
 # 재무상태표(분기말 잔액). 매출채권은 회사마다 '매출채권' / '매출채권및기타채권' 으로 갈린다(실측).
 BS = {
     "assets": (["ifrs-full_Assets"], ["자산총계"]),
@@ -190,8 +193,17 @@ def _pick(rows, sjs, ids, names):
     return None
 
 
+def own_3m(v):
+    """보고서에 적힌 3개월 값을 믿을 수 있나 — 매출로 가린다. 3개월 매출이 누적보다 작지 않으면 칸을 잘못 적은 보고서라
+    셋 다 비운다. 그러면 뷰가 예전처럼 누적을 뺀다."""
+    r, y = v.get("revenue_3m"), v.get("revenue_ytd")
+    if r is None or y is None or not 0 <= r < y:
+        v.update(dict.fromkeys(M3.values()))
+    return v
+
+
 def parse(rows, reprt):
-    v = {}
+    v = dict.fromkeys(M3.values())
     for k, (sjs, ids, names) in FLOW.items():
         r = _pick(rows, sjs, ids, names)
         if r is None:
@@ -202,6 +214,7 @@ def parse(rows, reprt):
             # 반기·3분기 손익은 누적 칸만 믿는다. 비었다고 '당기' 칸(3개월)으로 메우면 뷰가 그걸 누적으로
             # 알고 빼서 엉뚱한 분기 값이 나온다 — 모르면 비워 둔다.
             v[k] = num(r.get("thstrm_add_amount"))
+            v[M3[k]] = num(r.get("thstrm_amount"))
     for k, (ids, names) in BS.items():
         r = _pick(rows, ("BS",), ids, names)
         v[k] = num(r.get("thstrm_amount")) if r else None
@@ -210,18 +223,19 @@ def parse(rows, reprt):
     v["capex_ytd"] = None if ppe_buy is None and int_buy is None else abs(ppe_buy or 0) + abs(int_buy or 0)
     if v["interest_ytd"] is not None:
         v["interest_ytd"] = abs(v["interest_ytd"])
-    return v
+    return own_3m(v)
 
 
 def report(cc, year, reprt):
     """(fs_div, 값, rcept_no) — 연결 우선, 없으면 별도. 보고서가 없으면 (None, None, None)."""
     for div in ("CFS", "OFS"):
         j = get("fnlttSinglAcntAll.json", corp_code=cc, bsns_year=str(year), reprt_code=reprt, fs_div=div)
-        if j.get("status") != "000" or not j.get("list"):
-            continue                                # 013 = 데이터 없음 → 별도로
-        rows = j["list"]
-        return div, parse(rows, reprt), rows[0].get("rcept_no")
-    return None, None, None
+        if j.get("status") == "000" and j.get("list"):
+            rows = j["list"]
+            return div, parse(rows, reprt), rows[0].get("rcept_no")
+        if j.get("status") not in ("000", "013"):
+            break                                   # 013(데이터 없음)만 별도로 넘어간다. 점검 중(800) 같은 오류에 별도를 받으면
+    return None, None, None                         # 연결 자리에 별도 숫자가 들어간다 — 비워 두면 다음 실행이 다시 받는다
 
 
 def fq_of(year, reprt):
@@ -257,13 +271,64 @@ def recent_filings(days, today):
 
 
 def existing():
-    have, off = set(), 0
+    """이미 받은 보고서 {(종목, 분기말): 연결/별도}."""
+    have, off = {}, 0
     while True:
-        d = sb.table("fin_q").select("code,fiscal_q").range(off, off + 999).execute().data
-        have |= {(x["code"], x["fiscal_q"]) for x in d}
+        d = (sb.table("fin_q").select("code,fiscal_q,fs_div").order("code").order("fiscal_q")
+             .range(off, off + 999).execute().data)
+        have.update({(x["code"], x["fiscal_q"]): x["fs_div"] for x in d})
         off += 1000
         if len(d) < 1000:
             return have
+
+
+def has_3m():
+    """fin_q 에 3개월 값 칸이 있나 — sql/fin_q_3m.sql 과 이 코드 중 어느 쪽이 먼저 바뀌어도 돌아가게."""
+    try:
+        sb.table("fin_q").select("revenue_3m").limit(1).execute()
+        return True
+    except Exception:
+        print("⚠️ fin_q 에 3개월 값 칸이 없음 — sql/fin_q_3m.sql 실행 전까지 빼고 저장합니다")
+        return False
+
+
+# 여러 회사를 한 번에 주는 '주요계정'의 계정 이름 → fin_q 칸
+MULTI = {"매출액": "revenue_ytd", "영업이익": "op_income_ytd", "당기순이익(손실)": "net_income_ytd", "당기순이익": "net_income_ytd"}
+
+
+def fill_3m():
+    """3개월 값이 빈 반기·3분기 행을 채운다. 하나씩 다시 받으면 8천 건이라, 한 번에 100곳씩 주는 '다중회사 주요계정'을 쓴다.
+    누적이 우리 값과 같은 것만 채운다 — 다르면 다른 계정을 집었거나 그 뒤에 정정된 보고서라 3개월 값도 믿을 수 없다."""
+    todo, off = {}, 0
+    while True:
+        d = (sb.table("fin_q").select("code,fiscal_q,bsns_year,reprt,corp_code,fs_div," + ",".join(M3))
+             .in_("reprt", ["11012", "11014"]).is_("revenue_3m", "null").gt("revenue_ytd", 0)
+             .order("code").order("fiscal_q").range(off, off + 999).execute().data)
+        for x in d:
+            todo.setdefault((x["bsns_year"], x["reprt"]), []).append(x)
+        off += 1000
+        if len(d) < 1000:
+            break
+    n = 0
+    for (y, rc), rows in sorted(todo.items(), reverse=True):
+        for i in range(0, len(rows), 100):
+            part, got = rows[i:i + 100], {}
+            j = get("fnlttMultiAcnt.json", corp_code=",".join(x["corp_code"] for x in part), bsns_year=str(y), reprt_code=rc)
+            for a in j.get("list") or []:
+                if a.get("sj_div") != "BS" and a.get("account_nm") in MULTI:
+                    got[(a["corp_code"], a["fs_div"], MULTI[a["account_nm"]])] = a
+            out = []
+            for x in part:
+                v = {k: x[k] for k in M3}
+                for k, m in M3.items():
+                    a = got.get((x["corp_code"], x["fs_div"], k)) or {}
+                    v[m] = num(a.get("thstrm_amount")) if x[k] is not None and num(a.get("thstrm_add_amount")) == x[k] else None
+                if own_3m(v)["revenue_3m"] is not None:
+                    out.append({k: x[k] for k in ("code", "fiscal_q", "bsns_year", "reprt")} | {m: v[m] for m in M3.values()})
+            if out:
+                sb.table("fin_q").upsert(out, on_conflict="code,fiscal_q").execute()
+            n += len(out)
+    print(f"3개월 값 채움 {n:,}행 (빈 행 {sum(map(len, todo.values())):,})")
 
 
 def main():
@@ -287,23 +352,32 @@ def main():
     print(f"대상 {len(uni):,}종목 (제외: 금융 {skip['financial']} · 금융지주 {skip['fin_holding']} "
           f"· 12월 결산 아님 {skip['non_dec_fy']})")
 
-    have = existing() if not a.dry else set()
+    have = existing() if not a.dry else {}
+    col3 = a.dry or has_3m()
     tg = targets(today)
-    jobs = []                                       # (종목, 연도, 보고서코드, 덮어쓰기)
+    # (종목코드, 연도, 보고서코드) → 종목. 같은 보고서가 두 번 들어가면 한 묶음에 같은 행이 둘이라 적재가 통째로 실패한다
+    # (2026-11-21·28 실행이 그렇게 끝났다) — 그래서 목록이 아니라 dict 다.
+    jobs = {}
     if a.backfill or a.codes:
         for u in uni:
             for y, rc in tg:
                 if a.codes or (u["code"], fq_of(y, rc).isoformat()) not in have:
-                    jobs.append((u, y, rc))
+                    jobs[(u["code"], y, rc)] = u
     else:
         by = {u["code"]: u for u in uni}
         for sc, y, rc in sorted(recent_filings(14, today)):
             if sc in by and y >= START_YEAR:
-                jobs.append((by[sc], y, rc))        # 최근 공시는 있어도 다시 받는다(정정 반영)
-        known = {c for c, _ in have}
+                jobs[(sc, y, rc)] = by[sc]          # 최근 공시는 있어도 다시 받는다(정정 반영)
+        first = {}
+        for c, fq in have:
+            first[c] = min(fq, first.get(c, fq))
         for u in uni:
-            if u["code"] not in known:              # 새로 유니버스에 들어온 종목 → 이력 통째로
-                jobs += [(u, y, rc) for y, rc in tg]
+            # 새로 유니버스에 들어온 종목은 이력 통째로, 받던 종목은 첫 보고서 뒤로 빠진 분기만. 적재가 실패했거나 크기 기준에서
+            # 잠깐 빠졌다 돌아온 종목은 그사이 보고서가 14일 창을 지나 영영 비어 있었다(2026-12-29: 3분기가 없던 27종목)
+            for y, rc in tg:
+                fq = fq_of(y, rc).isoformat()
+                if fq > first.get(u["code"], "") and (u["code"], fq) not in have:
+                    jobs[(u["code"], y, rc)] = u
     print(f"받을 보고서 {len(jobs):,}건 (분기 {len(tg)}개 기준)")
 
     buf, saved, miss, t0 = [], 0, 0, time.time()
@@ -311,6 +385,8 @@ def main():
 
     def flush():
         nonlocal buf, saved
+        if not col3:
+            buf = [{k: v for k, v in r.items() if k not in M3.values()} for r in buf]
         if buf and not a.dry:
             sb.table("fin_q").upsert(buf, on_conflict="code,fiscal_q").execute()
         saved += len(buf)
@@ -318,7 +394,7 @@ def main():
 
     stop = None
     try:
-        for i, (u, y, rc) in enumerate(jobs, 1):
+        for i, ((_, y, rc), u) in enumerate(jobs.items(), 1):
             cc = cmap[u["code"]]
             if cc in fin_holding:
                 continue
@@ -334,7 +410,12 @@ def main():
                     sb.table("dart_corp").update({"fin_kind": "fin_holding"}).eq("corp_code", cc).execute()
                 print(f"  금융지주로 판정: {u['code']} {u.get('name')}")
                 continue
-            row = {"code": u["code"], "fiscal_q": fq_of(y, rc).isoformat(), "bsns_year": y, "reprt": rc,
+            fq = fq_of(y, rc).isoformat()
+            if div == "OFS" and have.get((u["code"], fq)) == "CFS":
+                # 정정 보고서가 별도만 담아 오기도 한다(SFA넥셀 2026년 반기). 연결로 받아 둔 분기를 덮으면 앞뒤와 이어지지 않는다
+                print(f"  {u['code']} {fq}: 연결로 받아 둔 분기에 별도만 와서 그대로 둠")
+                continue
+            row = {"code": u["code"], "fiscal_q": fq, "bsns_year": y, "reprt": rc,
                    "corp_code": cc, "fs_div": div, "rcept_no": rno,
                    "rcept_dt": f"{rno[:4]}-{rno[4:6]}-{rno[6:8]}" if rno else None,
                    **v, "updated_at": datetime.now(timezone.utc).isoformat()}
@@ -347,6 +428,8 @@ def main():
                 el = time.time() - t0
                 print(f"  {i:,}/{len(jobs):,} · 적재 {saved + len(buf):,} · 없음 {miss} "
                       f"· {el / 60:.0f}분 (남은 ~{el / i * (len(jobs) - i) / 60:.0f}분)", flush=True)
+        if col3 and not a.dry and not a.codes:
+            fill_3m()
     except DailyLimit as e:
         stop = f"DART 하루 한도 초과({e}) — 내일 다시 돌리면 이어받습니다"
     except DartBlocked as e:

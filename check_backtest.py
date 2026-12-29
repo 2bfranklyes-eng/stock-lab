@@ -96,7 +96,7 @@ def filed_op():
     """(종목, 공시일) → 그때 알 수 있던 4분기 영업이익 합."""
     a = pd.read_csv(archive._ensure_local("fin_archive.csv.gz"), dtype={"code": str, "fiscal_q": str, "reprt": str, "fs_div": str, "rcept_dt": str})
     b = pd.DataFrame(page("fin_q", ",".join(SB.COLS), ["code", "fiscal_q"]), columns=SB.COLS)
-    q = pd.concat([a[SB.COLS], b], ignore_index=True).drop_duplicates(["code", "fiscal_q"], keep="last")
+    q = pd.concat([a.reindex(columns=SB.COLS), b], ignore_index=True).drop_duplicates(["code", "fiscal_q"], keep="last")
     q = q[q["rcept_dt"].notna()].copy()
     q["qn"] = q["fiscal_q"].str[5:7].astype(int) // 3
     q["qi"] = q["bsns_year"].astype(int) * 4 + q["qn"]
