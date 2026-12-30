@@ -55,14 +55,10 @@ def load(table, cols, **eq):
 
 
 def ttm(g, col, last, back=0):
-    """last 분기(분기 번호)에서 back 분기 전까지 거슬러 4분기 합. 하나라도 비면 None —
+    """last 분기(분기 번호)에서 back 분기 전의 최근 4분기 합(fin_q3m 의 _ttm 칸). 1년이 다 안 차면 None —
     3개월치가 빠진 합을 1년치로 믿으면 성장률이 거짓말을 한다."""
-    want = range(last - back - 3, last - back + 1)
-    s = g.set_index("qi")[col]
-    vals = [s.get(i) for i in want]
-    if any(v is None or pd.isna(v) for v in vals):
-        return None
-    return float(sum(vals))
+    v = g.loc[g["qi"] == last - back, col + "_ttm"]
+    return float(v.iloc[0]) if len(v) and pd.notna(v.iloc[0]) else None
 
 
 def chg(now, prev):
@@ -193,9 +189,9 @@ def main():
         elif e["rcept_dt"] >= since and e["kind"] in EVENT_FLAG:
             # 날짜로 센다 — 한 결정을 같은 날 여러 건으로 나눠 내기도 한다(실측: 알테오젠 10/6 유상증자 4건)
             evf.setdefault(c, {}).setdefault(EVENT_FLAG[e["kind"]], set()).add(e["rcept_dt"])
-    q = pd.DataFrame(load("fin_q3m", "code,fiscal_q,bsns_year,qn,fs_div,revenue,op_income,net_income,ocf,capex,"
-                                     "interest,assets,liabilities,equity,cur_assets,cur_liabilities,ppe,"
-                                     "receivables,inventory"))
+    q = pd.DataFrame(fin_hist.load_q3m("code,fiscal_q,bsns_year,qn,fs_div,revenue,op_income,net_income,ocf,capex,"
+                                       "interest,assets,liabilities,equity,cur_assets,cur_liabilities,ppe,"
+                                       "receivables,inventory," + ",".join(fin_hist.TTM)))
     print(f"fin_q3m {len(q):,}행 · {q['code'].nunique():,}종목")
     q["qi"] = q["bsns_year"] * 4 + q["qn"]
 

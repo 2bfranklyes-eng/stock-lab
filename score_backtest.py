@@ -37,7 +37,8 @@ DELIST_HIT = -0.5          # 감도 분석: 다음 달이 끊긴(상폐·장기�
 TOPN = 180                 # 실제 관심종목 규칙: 점수 상위 180
 COLS = ["code", "fiscal_q", "bsns_year", "reprt", "fs_div", "rcept_dt", "revenue_ytd", "op_income_ytd",
         "net_income_ytd", "ocf_ytd", "capex_ytd", "interest_ytd", "assets", "liabilities", "equity",
-        "cur_assets", "cur_liabilities", "ppe", "cash", "receivables", "inventory"]
+        "cur_assets", "cur_liabilities", "ppe", "cash", "receivables", "inventory",
+        "revenue_3m", "op_income_3m", "net_income_3m"]          # 보고서에 적힌 3개월 값 — 보관 파일(옛 자료)에는 없다
 FLOW = {"revenue": "revenue_ytd", "op_income": "op_income_ytd", "net_income": "net_income_ytd",
         "ocf": "ocf_ytd", "capex": "capex_ytd", "interest": "interest_ytd"}
 
@@ -58,18 +59,29 @@ def load_fin():
 
 
 def to_3m(q):
-    """누적 → 3개월 (fin_q3m 뷰와 같은 규칙: 1분기는 그대로, 아니면 같은 해 직전 분기 누적을 뺀다.
-    직전 분기가 비었거나 연결/별도가 바뀌었으면 빈칸)."""
+    """누적 → 3개월 값과 최근 4분기 합 (fin_q3m 뷰와 같은 규칙: 1분기는 그대로, 보고서에 적힌 3개월 값이 있으면 그 값,
+    없으면 같은 해 직전 분기 누적을 뺀다. 직전 분기가 비었거나 연결/별도가 바뀌었으면 빈칸)."""
     q = q.sort_values(["code", "bsns_year", "qn"]).copy()
     g = q.groupby(["code", "bsns_year"])
     prev_qn, prev_div = g["qn"].shift(1), g["fs_div"].shift(1)
     chain = (prev_qn == q["qn"] - 1) & (prev_div == q["fs_div"])
     for out, ytd in FLOW.items():
         p = g[ytd].shift(1)
-        q[out] = np.where(q["qn"] == 1, q[ytd], np.where(chain, q[ytd] - p, np.nan))
+        sub = np.where(chain, q[ytd] - p, np.nan)
+        own = pd.to_numeric(q[out + "_3m"], errors="coerce") if out + "_3m" in q else np.nan      # 현금흐름에는 없다
+        q[out] = np.where(q["qn"] == 1, q[ytd], np.where(pd.notna(own), own, sub))
     # 매출 3개월 값이 음수 = 과거 재작성(중단사업 재분류 등) → 빈칸(fin_q3m 뷰와 같은 규칙)
     q.loc[q["revenue"] < 0, "revenue"] = np.nan
-    return q
+    # 최근 4분기 합(_ttm)도 뷰와 같은 규칙: 올해 누적 + 지난해의 남은 분기. 연말은 연간 그대로(1분기 보고서가 있는 해만)
+    q = q.sort_values(["code", "qi"], ascending=[True, False])
+    g = q.groupby(["code", "bsns_year"])
+    full, prev = g["qn"].transform("min") == 1, pd.MultiIndex.from_arrays([q["code"], q["qi"] - 3])
+    for out, ytd in FLOW.items():
+        n = q[out].notna().groupby([q["code"], q["bsns_year"]]).cumsum()
+        rest = g[out].cumsum().where(n == 5 - q["qn"])           # 그 분기부터 그해 끝까지. 한 분기라도 비면 빈칸
+        rest = pd.Series(rest.values, index=pd.MultiIndex.from_arrays([q["code"], q["qi"]])).reindex(prev).values
+        q[out + "_ttm"] = np.where(q["qn"] < 4, q[ytd] + rest, np.where(full, q[ytd], np.nan))
+    return q.sort_values(["code", "qi"])
 
 
 def metrics_by_last(q3):

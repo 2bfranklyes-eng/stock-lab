@@ -262,8 +262,9 @@ export function CheckDetail({ s, w, held, onClose, children }) {
             <div className="legend"><span><i className="sw" style={{ background: 'var(--muted)' }} />영업현금흐름</span><span><i className="sw" style={{ background: 'var(--s1)' }} />FCF(설비투자를 뺀 것)</span></div>
           </div>
           <p className="note">
-            보고서는 손익을 <b>연초부터 누적</b>으로, 현금흐름표는 <b>누적만</b> 줍니다. 위 값은 직전 분기 누적을 뺀
-            3개월 값이에요. 직전 분기가 비었거나 연결↔별도가 바뀐 분기는 빈칸으로 둡니다(엉뚱한 뺄셈을 막으려고).
+            손익은 보고서에 적힌 <b>3개월 값</b>이에요. 4분기와 현금흐름은 보고서에 <b>누적만</b> 있어서 직전 분기 누적을 빼고,
+            뺄 수 없으면 빈칸으로 둬요. 회사가 해 중간에 기준을 바꾸면(팔 사업을 떼어 놓는 등) 앞뒤 분기의 범위가 달라
+            1년 전 비교가 어긋날 수 있어요.
           </p>
 
           <div className="scr-wrap">
