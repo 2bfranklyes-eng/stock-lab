@@ -20,6 +20,7 @@ import sys
 from datetime import date, datetime, timezone
 
 from dart import sb
+from fin_hist import load_q3m
 from fin_score import load
 
 try:
@@ -110,11 +111,6 @@ def cmd_verdict(a):
 
 
 # ── 숫자 자동 체크 ────────────────────────────────────────────────────────
-def _ttm(by, qi, col):
-    vals = [by.get(i, {}).get(col) for i in range(qi - 3, qi + 1)]
-    return None if any(v is None for v in vals) else sum(vals)
-
-
 def _g(a, b):
     return None if a is None or b is None or b == 0 else (a - b) / abs(b)
 
@@ -141,7 +137,7 @@ def checks_for(rows, events, fq=None):
     else:
         qi = max(have)
     cur, prev = by[qi], by.get(qi - 1)
-    T = lambda col, back=0: _ttm(by, qi - back, col)
+    T = lambda col, back=0: by.get(qi - back, {}).get(col + "_ttm")        # 최근 4분기 합
     out = []
 
     def add(rule, result, value, note=""):
@@ -223,7 +219,7 @@ def cmd_checks(a):
         [w["code"] for w in load("watch", "code,status") if w["status"] != "drop"]
     n, tally = 0, {"pass": 0, "warn": 0, "fail": 0, "info": 0}
     q3m, evs = {}, {}
-    for r in load("fin_q3m", "*"):                      # 종목마다 부르면 180×2번 — 한 번에 받아 나눈다
+    for r in load_q3m():                                # 종목마다 부르면 180×2번 — 한 번에 받아 나눈다
         q3m.setdefault(r["code"], []).append(r)
     for e in load("dart_event", "code,kind,rcept_dt,report_nm"):
         evs.setdefault(e["code"], []).append(e)

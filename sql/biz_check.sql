@@ -53,6 +53,7 @@ create table if not exists public.fin_q (
 -- (적힌 값을 두고 빼면, 회사가 해 중간에 기준을 바꾼 분기가 틀린다 — sql/fin_q_3m.sql 머리말).
 -- 직전 분기가 비었거나 연결/별도가 바뀌었으면 null — 6개월치를 3개월로 착각하거나
 -- 연결에서 별도를 빼는 사고를 막는다(예: 올해부터 별도로 바뀐 회사).
+-- 최근 4분기 합은 _ttm 칸에 있다. 분기 값 넷을 더하지 말고 이 칸을 쓴다(까닭은 아래 칸 옆에).
 create or replace view public.fin_q3m with (security_invoker = on) as
 with x as (
   select f.*,
@@ -73,22 +74,48 @@ with x as (
          (x.p_q = (date_trunc('quarter', x.fiscal_q::timestamp) - interval '1 day')::date
           and x.p_div = x.fs_div) as chain_ok
   from x
+), z as (
+  select y.*,
+         -- 손익은 보고서에 적힌 3개월 값이 먼저다. 없을 때(4분기, 칸을 잘못 적은 보고서)만 누적을 뺀다.
+         -- 매출은 음수가 될 수 없다. 뺀 값이 음수면 회사가 과거를 다시 작성한 것(중단사업 재분류 등 — 이번 보고서는
+         -- 계속사업만, 직전 분기 누적은 옛 기준) → 틀린 값이라 비운다(2026-10-17 검토: 실측 16건, 최대 −7.4조)
+         case when first_q then revenue_ytd    when revenue_3m    is not null then revenue_3m
+              when chain_ok and revenue_ytd >= p_rev then revenue_ytd - p_rev end as revenue,
+         case when first_q then op_income_ytd  when op_income_3m  is not null then op_income_3m
+              when chain_ok then op_income_ytd  - p_op    end as op_income,
+         case when first_q then net_income_ytd when net_income_3m is not null then net_income_3m
+              when chain_ok then net_income_ytd - p_net   end as net_income,
+         case when first_q then ocf_ytd        when chain_ok then ocf_ytd        - p_ocf   end as ocf,
+         case when first_q then capex_ytd      when chain_ok then capex_ytd      - p_capex end as capex,
+         case when first_q then interest_ytd   when chain_ok then interest_ytd   - p_int   end as interest
+  from y
+), t as (
+  -- 그 분기부터 그해 끝까지의 합(한 분기라도 비면 빈칸). 다음 해에 '지난해의 남은 분기'가 된다
+  select z.*,
+         bool_or(first_q) over (partition by code, bsns_year) as full_year,
+         case when count(revenue)    over r = 5 - qn then sum(revenue)    over r end as r_rev,
+         case when count(op_income)  over r = 5 - qn then sum(op_income)  over r end as r_op,
+         case when count(net_income) over r = 5 - qn then sum(net_income) over r end as r_net,
+         case when count(ocf)        over r = 5 - qn then sum(ocf)        over r end as r_ocf,
+         case when count(capex)      over r = 5 - qn then sum(capex)      over r end as r_capex,
+         case when count(interest)   over r = 5 - qn then sum(interest)   over r end as r_int
+  from z
+  window r as (partition by code, bsns_year order by qn desc)
 )
 select code, fiscal_q, bsns_year, qn, reprt, fs_div, rcept_no, rcept_dt,
-       -- 손익은 보고서에 적힌 3개월 값이 먼저다. 없을 때(4분기, 칸을 잘못 적은 보고서)만 누적을 뺀다.
-       -- 매출은 음수가 될 수 없다. 뺀 값이 음수면 회사가 과거를 다시 작성한 것(중단사업 재분류 등 — 이번 보고서는
-       -- 계속사업만, 직전 분기 누적은 옛 기준) → 틀린 값이라 비운다(2026-10-17 검토: 실측 16건, 최대 −7.4조)
-       case when first_q then revenue_ytd    when revenue_3m    is not null then revenue_3m
-            when chain_ok and revenue_ytd >= p_rev then revenue_ytd - p_rev end as revenue,
-       case when first_q then op_income_ytd  when op_income_3m  is not null then op_income_3m
-            when chain_ok then op_income_ytd  - p_op    end as op_income,
-       case when first_q then net_income_ytd when net_income_3m is not null then net_income_3m
-            when chain_ok then net_income_ytd - p_net   end as net_income,
-       case when first_q then ocf_ytd        when chain_ok then ocf_ytd        - p_ocf   end as ocf,
-       case when first_q then capex_ytd      when chain_ok then capex_ytd      - p_capex end as capex,
-       case when first_q then interest_ytd   when chain_ok then interest_ytd   - p_int   end as interest,
-       assets, liabilities, equity, cur_assets, cur_liabilities, ppe, cash, receivables, inventory
-from y;
+       revenue, op_income, net_income, ocf, capex, interest,
+       assets, liabilities, equity, cur_assets, cur_liabilities, ppe, cash, receivables, inventory,
+       -- 최근 4분기 합 = 올해 누적 + 지난해의 남은 분기(3분기 전 행의 r_*). 분기 값 넷을 더하지 않는 까닭: 회사가 해 중간에
+       -- 앞 분기를 고치면(기준 변경, 단위 실수 정정) 고친 값은 누적에만 있어서, 더한 값이 연말에 연간 보고서와 어긋난다
+       -- (2026-12-30 실측 72건). 연말은 연간 그대로다 — 1분기 보고서가 없는 해는 1년이 다 안 찼을 수 있어(분할로 생긴 회사) 비운다
+       case when qn < 4 then revenue_ytd    + max(r_rev)   over p when full_year then revenue_ytd    end as revenue_ttm,
+       case when qn < 4 then op_income_ytd  + max(r_op)    over p when full_year then op_income_ytd  end as op_income_ttm,
+       case when qn < 4 then net_income_ytd + max(r_net)   over p when full_year then net_income_ytd end as net_income_ttm,
+       case when qn < 4 then ocf_ytd        + max(r_ocf)   over p when full_year then ocf_ytd        end as ocf_ttm,
+       case when qn < 4 then capex_ytd      + max(r_capex) over p when full_year then capex_ytd      end as capex_ttm,
+       case when qn < 4 then interest_ytd   + max(r_int)   over p when full_year then interest_ytd   end as interest_ttm
+from t
+window p as (partition by code order by bsns_year * 4 + qn range between 3 preceding and 3 preceding);
 
 -- ── dart_corp: 기업 정보 ──────────────────────────────────────────────
 -- 금융업 판별: 업종코드 64·65·66 은 제외하되 64992(지주회사)는 금융지주(KB·신한)와 일반 지주(LG·SK)가

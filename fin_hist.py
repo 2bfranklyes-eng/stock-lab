@@ -11,7 +11,7 @@
 #
 # 값은 보고서가 주는 그대로 둔다. 손익은 연초부터 누적(사업보고서는 연간), 현금흐름표는 원래 누적만 준다
 # (2026-10 실측: 손익은 3개월·누적 두 칸, 현금흐름은 누적 한 칸). 반기·3분기 손익은 3개월 칸도 같이 담는다(_3m).
-# fin_q3m 뷰가 그 값을 먼저 쓰고, 없는 것(4분기 손익 · 현금흐름)만 누적을 빼서 3개월 값을 만든다.
+# fin_q3m 뷰가 그 값을 먼저 쓰고, 없는 것(4분기 손익 · 현금흐름)만 누적을 빼서 3개월 값을 만든다. 최근 4분기 합도 뷰에 있다(_ttm).
 #
 # 실행:  python fin_hist.py              → 최근 14일 정기공시 + 처음 보는 종목 백필 + 중간에 빠진 분기 (주 1회 크론)
 #        python fin_hist.py --backfill   → 유니버스 전체 2023 1분기~. 이미 있는 분기는 건너뛴다(재개 가능)
@@ -290,6 +290,35 @@ def has_3m():
     except Exception:
         print("⚠️ fin_q 에 3개월 값 칸이 없음 — sql/fin_q_3m.sql 실행 전까지 빼고 저장합니다")
         return False
+
+
+TTM = [k + "_ttm" for k in ("revenue", "op_income", "net_income", "ocf", "capex", "interest")]
+
+
+def load_q3m(cols="*"):
+    """fin_q3m 뷰의 행들. 최근 4분기 합은 _ttm 칸에 있다(올해 누적 + 지난해의 남은 분기).
+    sql/fin_q_3m.sql 을 돌리기 전이면 그 칸이 없으므로 예전처럼 네 분기를 더해 채운다."""
+    try:
+        sb.table("fin_q3m").select(TTM[0]).limit(1).execute()
+        old = False
+    except Exception:
+        print("⚠️ fin_q3m 에 최근 4분기 합 칸이 없음 — sql/fin_q_3m.sql 실행 전까지 네 분기를 더해 씁니다")
+        old = True
+    sel = ",".join(c for c in cols.split(",") if not (old and c in TTM))
+    rows, off = [], 0
+    while True:
+        d = sb.table("fin_q3m").select(sel).order("code").order("fiscal_q").range(off, off + 999).execute().data
+        rows += d
+        off += 1000
+        if len(d) < 1000:
+            break
+    if old:
+        by = {(r["code"], r["bsns_year"] * 4 + r["qn"]): r for r in rows}
+        for (c, i), r in by.items():
+            for t in TTM if cols == "*" else [t for t in TTM if t in cols.split(",")]:
+                v = [by.get((c, j), {}).get(t[:-4]) for j in range(i - 3, i + 1)]
+                r[t] = None if None in v else sum(v)
+    return rows
 
 
 # 여러 회사를 한 번에 주는 '주요계정'의 계정 이름 → fin_q 칸

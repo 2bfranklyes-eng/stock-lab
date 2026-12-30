@@ -31,7 +31,7 @@ import requests
 import yfinance as yf
 from dotenv import load_dotenv
 
-from fin_hist import foreign_books
+from fin_hist import foreign_books, load_q3m
 
 try:  # 윈도우 콘솔(cp949)에서도 한글·기호 출력이 깨지지 않게
     sys.stdout.reconfigure(encoding="utf-8")
@@ -321,25 +321,19 @@ def add_price_stats(rows):
     return rows
 
 
-def add_long_growth(sb, rows):
+def add_long_growth(rows):
     """한국 종목의 '여러 해 이익 증가율'(연평균) → _g_lt. 린치 조건이 쓴다.
     린치의 PEG 는 장기 성장률 기준인데 전년 동기 대비 한 시점 값으로 재면, 한 해 반짝 오른 회사가
     '성장에 비해 싸다'로 잡힌다. fin_q3m 이 2023년 1분기부터라 최대 11분기(약 3년) 전과 견준다.
     8분기도 안 되면 비워 둔다 — 짧은 기간을 '장기'라 부르지 않게."""
-    q = pd.DataFrame(page(sb, "fin_q3m", "code,bsns_year,qn,net_income", ("code", "fiscal_q")))
+    q = pd.DataFrame(load_q3m("code,bsns_year,qn,net_income,net_income_ttm"))
     q["qi"] = q["bsns_year"] * 4 + q["qn"]
     out = {}
     for code, g in q.dropna(subset=["net_income"]).groupby("code"):
-        s = g.set_index("qi")["net_income"].astype(float)
-
-        def ttm(last):
-            v = [s.get(i) for i in range(last - 3, last + 1)]
-            return None if any(x is None for x in v) else sum(v)
-
-        last = int(s.index.max())
-        now = ttm(last)
+        s, last = g.set_index("qi")["net_income_ttm"].dropna().astype(float), int(g["qi"].max())
+        now = s.get(last)
         for back in (11, 10, 9, 8):
-            was = ttm(last - back)
+            was = s.get(last - back)
             if now is not None and was is not None:
                 if now > 0 and was > 0:
                     out[code] = (now / was) ** (4 / back) - 1
@@ -657,7 +651,7 @@ def main():
         meta, dart = kr_universe(sb)
         rows += add_kr_capital(kr_rows(meta, dart))
     if not a.us_only:
-        rows = add_long_growth(sb, rows)
+        rows = add_long_growth(rows)
     rows = enrich(add_price_stats(rows))
 
     picks, summary = apply_gurus(rows)

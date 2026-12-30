@@ -321,12 +321,17 @@ export function AfterCheck({ mine, set }) {
 export function FinLine({ qs, rv, q }) {
   const last = qs[qs.length - 1]
   if (!last) return '분기 재무 자료가 없어요.'
-  const by = Object.fromEntries(qs.map((r) => [r.bsns_year * 4 + r.qn, r.op_income])), i = last.bsns_year * 4 + last.qn
-  const sum = (j) => { const v = [0, 1, 2, 3].map((d) => by[j - d]); return v.every((x) => x != null) ? v.reduce((a, b) => a + b, 0) : null }
-  const now = sum(i), ago = sum(i - 4)
+  const by = Object.fromEntries(qs.map((r) => [r.bsns_year * 4 + r.qn, r])), i = last.bsns_year * 4 + last.qn
+  const four = (j) => { const v = [0, 1, 2, 3].map((d) => by[j - d]?.op_income); return v.every((x) => x != null) ? v.reduce((a, b) => a + b, 0) : null }
+  // 합은 뷰가 '올해 누적 + 지난해의 남은 분기'로 낸 값을 쓴다. 칸이 아직 없으면(sql/fin_q_3m.sql 실행 전) 네 분기를 더한다
+  const sum = (j) => (last.op_income_ttm === undefined ? four(j) : by[j]?.op_income_ttm ?? null)
+  const now = sum(i), ago = sum(i - 4), plain = four(i)
+  // 회사가 해 중간에 앞 분기를 고치면 고친 값은 누적에만 있다 — 아래 표를 더해 본 사람이 틀린 숫자로 알지 않게 까닭을 적는다
+  const redo = now != null && plain != null && Math.abs(now - plain) > Math.max(1e8, Math.abs(now) * 0.01)
   return (
     <>
       {now == null ? '최근 4분기 영업이익을 다 모으지 못했어요.' : <>최근 4분기 영업이익 {won(now)}{ago != null && <>, 1년 전 {won(ago)}</>}.</>}
+      {redo && <small>회사가 해 중간에 앞 분기 실적을 다시 계산했어요. 그래서 아래 네 분기를 더한 값({won(plain)})과 다르고, 1년 전과도 범위가 다를 수 있어요.</small>}
       <small>{q(last.fiscal_q)} 보고서({last.rcept_dt} 공시)까지예요. {rv ? '전 분기와 달라진 점은 아래 요약에 있어요.' : 'AI 요약은 없는 종목이에요.'}</small>
     </>
   )

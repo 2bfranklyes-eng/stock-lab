@@ -26,6 +26,7 @@ import numpy as np
 import pandas as pd
 
 from env import page, sb
+from fin_hist import load_q3m
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")
@@ -105,13 +106,11 @@ def adjust(px, ev):
 
 def op_ttm():
     """종목 → 최근 4분기 영업이익 합. fin_score 는 지난달 말 모집단만 담아서, 거래가 막 살아난 종목이 빠진다(2026-12-24: 40종목)."""
-    q = pd.DataFrame(page("fin_q3m", "code,fiscal_q,bsns_year,qn,op_income", ["code", "fiscal_q"]))
-    q = q.assign(qi=q["bsns_year"] * 4 + q["qn"], op_income=q["op_income"].astype(float))
-    t = q.pivot(index="qi", columns="code", values="op_income")
-    t = t.reindex(range(t.index.min(), t.index.max() + 1)).rolling(4, min_periods=4).sum()   # 한 분기라도 비면 빈칸
-    last = q[q["op_income"].notna()].groupby("code")["qi"].max()
-    last = last[last >= q["qi"].max() - 3]                   # 1년 가까이 보고서가 없는 회사는 모르는 것으로
-    return pd.Series({c: t.at[i, c] for c, i in last.items()}, dtype="float64")
+    q = pd.DataFrame(load_q3m("code,fiscal_q,bsns_year,qn,op_income,op_income_ttm"))
+    q = q.assign(qi=q["bsns_year"] * 4 + q["qn"])
+    last = q[q[["op_income", "op_income_ttm"]].notna().any(axis=1)].sort_values("qi").groupby("code").tail(1)
+    last = last[last["qi"] >= q["qi"].max() - 3]             # 1년 가까이 보고서가 없는 회사는 모르는 것으로
+    return last.set_index("code")["op_income_ttm"].astype("float64")        # 1년이 다 안 차면 빈칸
 
 
 def build_peers(ds, ev):

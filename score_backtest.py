@@ -59,7 +59,7 @@ def load_fin():
 
 
 def to_3m(q):
-    """누적 → 3개월 (fin_q3m 뷰와 같은 규칙: 1분기는 그대로, 보고서에 적힌 3개월 값이 있으면 그 값,
+    """누적 → 3개월 값과 최근 4분기 합 (fin_q3m 뷰와 같은 규칙: 1분기는 그대로, 보고서에 적힌 3개월 값이 있으면 그 값,
     없으면 같은 해 직전 분기 누적을 뺀다. 직전 분기가 비었거나 연결/별도가 바뀌었으면 빈칸)."""
     q = q.sort_values(["code", "bsns_year", "qn"]).copy()
     g = q.groupby(["code", "bsns_year"])
@@ -72,7 +72,16 @@ def to_3m(q):
         q[out] = np.where(q["qn"] == 1, q[ytd], np.where(pd.notna(own), own, sub))
     # 매출 3개월 값이 음수 = 과거 재작성(중단사업 재분류 등) → 빈칸(fin_q3m 뷰와 같은 규칙)
     q.loc[q["revenue"] < 0, "revenue"] = np.nan
-    return q
+    # 최근 4분기 합(_ttm)도 뷰와 같은 규칙: 올해 누적 + 지난해의 남은 분기. 연말은 연간 그대로(1분기 보고서가 있는 해만)
+    q = q.sort_values(["code", "qi"], ascending=[True, False])
+    g = q.groupby(["code", "bsns_year"])
+    full, prev = g["qn"].transform("min") == 1, pd.MultiIndex.from_arrays([q["code"], q["qi"] - 3])
+    for out, ytd in FLOW.items():
+        n = q[out].notna().groupby([q["code"], q["bsns_year"]]).cumsum()
+        rest = g[out].cumsum().where(n == 5 - q["qn"])           # 그 분기부터 그해 끝까지. 한 분기라도 비면 빈칸
+        rest = pd.Series(rest.values, index=pd.MultiIndex.from_arrays([q["code"], q["qi"]])).reindex(prev).values
+        q[out + "_ttm"] = np.where(q["qn"] < 4, q[ytd] + rest, np.where(full, q[ytd], np.nan))
+    return q.sort_values(["code", "qi"])
 
 
 def metrics_by_last(q3):

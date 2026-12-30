@@ -103,9 +103,7 @@ def filed_op():
     for c in SB.COLS[6:]:
         q[c] = pd.to_numeric(q[c], errors="coerce")
     q = SB.to_3m(q)
-    t = q.pivot(index="qi", columns="code", values="op_income")
-    t = t.reindex(range(t.index.min(), t.index.max() + 1)).rolling(4, min_periods=4).sum()
-    q["op"] = [t.at[i, c] for i, c in zip(q["qi"], q["code"])]
+    q["op"] = q["op_income_ttm"]
     q["rcept_dt"] = pd.to_datetime(q["rcept_dt"]).astype("datetime64[ns]")
     q = q.sort_values(["code", "rcept_dt", "qi"])
     return q.loc[q["qi"] == q.groupby("code")["qi"].cummax(), ["code", "qi", "rcept_dt", "op"]]   # 늦게 다시 낸 옛 보고서는 무시
