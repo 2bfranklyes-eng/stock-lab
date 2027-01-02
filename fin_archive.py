@@ -73,6 +73,16 @@ def done_set():
     return have
 
 
+def with_cur():
+    """유동자산 칸을 적은 적 있는 종목 — 일반 회사다. 옛 보고서 하나에 그 칸이 비었다고 금융지주로 표시하면
+    새 보고서와 점수까지 끊긴다(동아제약 등 네 곳이 2026년 10월에 그렇게 됐다)."""
+    cur = {x["code"] for x in load("fin_q", "code,cur_assets") if x["cur_assets"] is not None}
+    if os.path.exists(OUT):
+        with open(OUT, encoding="utf-8") as f:
+            cur |= {j["code"] for j in map(json.loads, f) if j.get("cur_assets") is not None}
+    return cur
+
+
 def collect():
     need, names = needed()
     todo = sorted(need - done_set(), key=lambda x: (-x[1], x[0]))      # 최근 분기부터
@@ -82,7 +92,7 @@ def collect():
     skip = {c for c in codes if (info.get(c) or {}).get("fin_kind") in ("financial", "non_dec_fy", "fin_holding")}
     todo = [(c, q) for c, q in todo if c not in skip and cmap.get(c)]
     print(f"받을 종목-분기 {len(todo):,} (금융·12월결산아님 {len(skip)}종목 제외) · 최근 분기부터")
-    t0, n_ok, n_miss, fin_hold = time.time(), 0, 0, set()
+    t0, n_ok, n_miss, fin_hold, cur = time.time(), 0, 0, set(), with_cur()
     with open(OUT, "a", encoding="utf-8") as fo, open(MISS, "a", encoding="utf-8") as fm:
         try:
             for i, (c, q) in enumerate(todo, 1):
@@ -96,8 +106,10 @@ def collect():
                     fm.write(json.dumps({"code": c, "fiscal_q": fq}) + "\n")
                     n_miss += 1
                     continue
-                if (info.get(c) or {}).get("induty_code") == HOLDING and v["cur_assets"] is None:
-                    fin_hold.add(cc)                   # 금융지주 — fin_hist 와 같은 판정
+                if v["cur_assets"] is not None:
+                    cur.add(c)
+                elif (info.get(c) or {}).get("induty_code") == HOLDING and c not in cur:
+                    fin_hold.add(cc)                   # 금융지주 — 유동자산 칸을 적은 적이 없다(최근 분기부터 본다)
                     sb.table("dart_corp").update({"fin_kind": "fin_holding"}).eq("corp_code", cc).execute()
                     continue
                 row = {"code": c, "fiscal_q": fq, "bsns_year": y, "reprt": Q_REPRT[k], "corp_code": cc,
