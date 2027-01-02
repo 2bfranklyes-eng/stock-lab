@@ -7,6 +7,7 @@
 # 대상: 코스피·코스닥 보통주 중 시총 500억 이상 · 월평균 하루 거래대금 5억 이상(factor.py 와 같은 기준),
 #      금융업 제외(사용자 결정). 업종코드 64·65·66 은 빼되 64992(지주회사)는 재무제표 모양으로 가른다 —
 #      금융지주(KB·신한)와 일반 지주(LG·SK)가 같은 코드를 쓰는데, 금융사 재무상태표엔 유동자산 칸이 없다.
+#      보고서 하나가 아니라 그 회사가 낸 것 전부를 보고 정한다 — 한 번이라도 그 칸을 적었으면 일반 지주다.
 #      12월 결산만 담는다(결산월이 다르면 분기말 계산이 어긋난다).
 #
 # 값은 보고서가 주는 그대로 둔다. 손익은 연초부터 누적(사업보고서는 연간), 현금흐름표는 원래 누적만 준다
@@ -140,6 +141,20 @@ def latest_caps():
     return out
 
 
+def unmark(have):
+    """금융지주로 표시됐지만 유동자산 칸이 있는 보고서를 낸 회사의 표시를 지운다.
+    표시가 붙으면 새 보고서도 받지 않아 저절로는 안 풀린다. 옛 보고서를 모으던 fin_archive.py 가 칸이 빈 보고서 하나만 보고
+    동아제약·동원산업·SK디스커버리·대덕에 붙여, 2026년 10월부터 점수와 새 보고서가 끊겨 있었다."""
+    mark = {x["code"]: x for x in have.values() if x.get("fin_kind") == "fin_holding"}
+    if not mark:
+        return
+    d = sb.table("fin_q").select("code").in_("code", sorted(mark)).not_.is_("cur_assets", "null").execute().data
+    for c in sorted({x["code"] for x in d}):
+        sb.table("dart_corp").update({"fin_kind": None}).eq("corp_code", mark[c]["corp_code"]).execute()
+        mark[c]["fin_kind"] = None
+        print(f"  금융지주 표시를 지움: {c} {mark[c].get('name')} (유동자산 칸이 있는 보고서를 냄)")
+
+
 def corp_info(uni, cmap):
     """종목 → dart_corp 행. 없거나 30일 지난 것만 company.json 으로 채운다(종목당 1콜)."""
     have, off = {}, 0
@@ -149,6 +164,7 @@ def corp_info(uni, cmap):
         off += 1000
         if len(d) < 1000:
             break
+    unmark(have)
     stale = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
     need = [u for u in uni if cmap.get(u["code"])
             and (cmap[u["code"]] not in have or (have[cmap[u["code"]]].get("updated_at") or "") < stale)]
@@ -271,15 +287,16 @@ def recent_filings(days, today):
 
 
 def existing():
-    """이미 받은 보고서 {(종목, 분기말): 연결/별도}."""
-    have, off = {}, 0
+    """이미 받은 보고서 {(종목, 분기말): 연결/별도} 와, 유동자산 칸을 적은 적 있는 종목(= 금융지주가 아니다)."""
+    have, cur, off = {}, set(), 0
     while True:
-        d = (sb.table("fin_q").select("code,fiscal_q,fs_div").order("code").order("fiscal_q")
+        d = (sb.table("fin_q").select("code,fiscal_q,fs_div,cur_assets").order("code").order("fiscal_q")
              .range(off, off + 999).execute().data)
         have.update({(x["code"], x["fiscal_q"]): x["fs_div"] for x in d})
+        cur |= {x["code"] for x in d if x["cur_assets"] is not None}
         off += 1000
         if len(d) < 1000:
-            return have
+            return have, cur
 
 
 def has_3m():
@@ -381,7 +398,7 @@ def main():
     print(f"대상 {len(uni):,}종목 (제외: 금융 {skip['financial']} · 금융지주 {skip['fin_holding']} "
           f"· 12월 결산 아님 {skip['non_dec_fy']})")
 
-    have = existing() if not a.dry else {}
+    have, cur = existing() if not a.dry else ({}, set())
     col3 = a.dry or has_3m()
     tg = targets(today)
     # (종목코드, 연도, 보고서코드) → 종목. 같은 보고서가 두 번 들어가면 한 묶음에 같은 행이 둘이라 적재가 통째로 실패한다
@@ -410,7 +427,7 @@ def main():
     print(f"받을 보고서 {len(jobs):,}건 (분기 {len(tg)}개 기준)")
 
     buf, saved, miss, t0 = [], 0, 0, time.time()
-    fin_holding = set()
+    blank = {}                                      # 유동자산 칸이 없는 지주회사의 행 — 금융지주인지 다 보고 정한다
 
     def flush():
         nonlocal buf, saved
@@ -425,20 +442,12 @@ def main():
     try:
         for i, ((_, y, rc), u) in enumerate(jobs.items(), 1):
             cc = cmap[u["code"]]
-            if cc in fin_holding:
-                continue
             div, v, rno = report(cc, y, rc)
             if div is None:
                 miss += 1
                 continue
-            ind = (info.get(u["code"]) or {}).get("induty_code")
-            if ind == HOLDING and v["cur_assets"] is None:
-                # 금융지주 — 유동/비유동 구분이 없는 금융사 서식. 표시해 두고 이 회사는 더 받지 않는다.
-                fin_holding.add(cc)
-                if not a.dry:
-                    sb.table("dart_corp").update({"fin_kind": "fin_holding"}).eq("corp_code", cc).execute()
-                print(f"  금융지주로 판정: {u['code']} {u.get('name')}")
-                continue
+            if v["cur_assets"] is not None:
+                cur.add(u["code"])
             fq = fq_of(y, rc).isoformat()
             if div == "OFS" and have.get((u["code"], fq)) == "CFS":
                 # 정정 보고서가 별도만 담아 오기도 한다(SFA넥셀 2026년 반기). 연결로 받아 둔 분기를 덮으면 앞뒤와 이어지지 않는다
@@ -450,6 +459,9 @@ def main():
                    **v, "updated_at": datetime.now(timezone.utc).isoformat()}
             if a.dry:
                 print(json.dumps(row, ensure_ascii=False))
+            if (info.get(u["code"]) or {}).get("induty_code") == HOLDING and u["code"] not in cur:
+                blank.setdefault(u["code"], []).append(row)
+                continue
             buf.append(row)
             if len(buf) >= 50:
                 flush()
@@ -457,6 +469,15 @@ def main():
                 el = time.time() - t0
                 print(f"  {i:,}/{len(jobs):,} · 적재 {saved + len(buf):,} · 없음 {miss} "
                       f"· {el / 60:.0f}분 (남은 ~{el / i * (len(jobs) - i) / 60:.0f}분)", flush=True)
+        for c, rows in blank.items():
+            if c in cur:
+                buf += rows                         # 일반 지주가 한 보고서에서만 칸을 빠뜨린 것
+                continue
+            # 금융지주 — 유동/비유동 구분이 없는 금융사 서식. 표시해 두고 다음부터 받지 않는다
+            if not a.dry:
+                sb.table("dart_corp").update({"fin_kind": "fin_holding"}).eq("corp_code", cmap[c]).execute()
+            print(f"  금융지주로 판정: {c} {info[c].get('name')}")
+        flush()
         if col3 and not a.dry and not a.codes:
             fill_3m()
     except DailyLimit as e:
